@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Backpack,
@@ -67,7 +67,9 @@ import {
   getOfficerBonusPct,
   getOfficerUpgradeCost,
   getOrCreateJudgeKeypair,
+  loadWalletUserState,
   resolveBattleOutcome,
+  saveWalletUserState,
   shortenAddress,
   stellarGameService,
 } from './services/stellarGame';
@@ -113,6 +115,7 @@ export const App: React.FC = () => {
   const [officers, setOfficers] = useState<OfficerCard[]>(() => createInitialOfficers());
   const [bag, setBag] = useState<BagItem[]>(() => createInitialBag());
   const [battleLog, setBattleLog] = useState<BattleLogEntry[]>([]);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
 
   const [ledger, setLedger] = useState<number>(6441000);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -152,6 +155,59 @@ export const App: React.FC = () => {
     h: window.innerHeight,
   }));
   const [garrisonOpen, setGarrisonOpen] = useState<boolean>(false);
+  const activeDrawerRef = useRef<'officers' | 'bag' | 'log' | null>(null);
+  activeDrawerRef.current = activeDrawer;
+  const hydratedWalletRef = useRef<string | null>(null);
+
+  // Wallet-linked persistence: hydrate saved empire mapped to `crownward_user_${connectedAddress}`
+  useEffect(() => {
+    const addr = wallet.connected ? wallet.publicKey : null;
+    if (!addr) {
+      hydratedWalletRef.current = null;
+      return;
+    }
+    if (hydratedWalletRef.current === addr) return;
+    const saved = loadWalletUserState(addr);
+    if (saved) {
+      setTiles(saved.tiles);
+      setBuildings(saved.buildings);
+      setResources(saved.resources);
+      setTroops(saved.troops);
+      setUnitTiers(saved.unitTiers);
+      setOfficers(saved.officers);
+      setBag(saved.bag);
+      setBattleLog(saved.battleLog);
+      setUnreadCount(0);
+    }
+    hydratedWalletRef.current = addr;
+  }, [wallet.connected, wallet.publicKey]);
+
+  // Persist territories, buildings, resources, troops, officers, bag & battle log to `crownward_user_${connectedAddress}`
+  useEffect(() => {
+    const addr = wallet.connected ? wallet.publicKey : null;
+    if (!addr || hydratedWalletRef.current !== addr) return;
+    saveWalletUserState(addr, {
+      tiles,
+      buildings,
+      resources,
+      troops,
+      unitTiers,
+      officers,
+      bag,
+      battleLog,
+    });
+  }, [
+    wallet.connected,
+    wallet.publicKey,
+    tiles,
+    buildings,
+    resources,
+    troops,
+    unitTiers,
+    officers,
+    bag,
+    battleLog,
+  ]);
 
   useEffect(() => {
     const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
@@ -173,6 +229,9 @@ export const App: React.FC = () => {
 
   const appendLog = useCallback((entry: BattleLogEntry) => {
     setBattleLog((prev) => [entry, ...prev].slice(0, 50));
+    if (activeDrawerRef.current !== 'log') {
+      setUnreadCount((c) => c + 1);
+    }
   }, []);
 
   const triggerFX = useCallback(
@@ -484,6 +543,7 @@ export const App: React.FC = () => {
   }, [wallet.publicKey, appendLog, pushToast]);
 
   const handleDisconnectWallet = () => {
+    hydratedWalletRef.current = null;
     setWallet({
       connected: false,
       mode: null,
@@ -491,8 +551,17 @@ export const App: React.FC = () => {
       xlmBalance: 0,
       funded: false,
     });
+    setTiles(createInitialHexMap());
+    setBuildings(createInitialBuildings());
+    setResources({ food: 1850, wood: 1650, iron: 1150, valorTokens: 240 });
+    setTroops({ infantry: 50, cavalry: 40, archers: 45 });
+    setUnitTiers({ infantry: 1, cavalry: 1, archers: 1 });
+    setOfficers(createInitialOfficers());
+    setBag(createInitialBag());
+    setBattleLog([]);
+    setUnreadCount(0);
     setShowWalletModal(false);
-    pushToast('info', 'Wallet disconnected. Returned to Local Sandbox Mode.');
+    pushToast('info', 'Wallet disconnected. Your progress remains saved to your Stellar address.');
   };
 
   const handleConnectFreighter = async () => {
@@ -615,31 +684,57 @@ export const App: React.FC = () => {
     }
     setBusyAction('harvest');
     try {
-      const amount = tile.pendingXlmYield;
-      const receipt = await stellarGameService.harvest_yield(wallet, tile.id, ledger);
+      const accrued = tile.pendingXlmYield;
+      const receipt = await stellarGameService.harvest_yield(
+        wallet,
+        tile.id,
+        ledger,
+        accrued,
+        tile.strongholdLevel
+      );
+      const reward = receipt.harvestYield ?? {
+        xlm: Number(accrued.toFixed(2)),
+        food: 120 * Math.max(1, tile.strongholdLevel),
+        wood: 100 * Math.max(1, tile.strongholdLevel),
+        iron: 75 * Math.max(1, tile.strongholdLevel),
+        valorTokens: 25 + Math.max(1, tile.strongholdLevel) * 10,
+      };
       setLedger(receipt.ledger);
       setTiles((prev) =>
         prev.map((t) => (t.id === tile.id ? { ...t, pendingXlmYield: 0 } : t))
       );
-      setResources((prev) => ({ ...prev, valorTokens: prev.valorTokens + 25 }));
+      // Immediately reflect contract harvest return values in React balances (Food, Wood, Iron, Valor, XLM)
+      setResources((prev) => ({
+        food: prev.food + reward.food,
+        wood: prev.wood + reward.wood,
+        iron: prev.iron + reward.iron,
+        valorTokens: prev.valorTokens + reward.valorTokens,
+      }));
+      setWallet((prev) => ({
+        ...prev,
+        xlmBalance: Number((prev.xlmBalance + reward.xlm).toFixed(2)),
+      }));
       triggerFX('macro', tile.id, '#fde047', 'collect');
       appendLog({
         id: `harv-${Date.now()}`,
         action: 'HARVEST',
         title: `Harvested ${tile.name}`,
-        summary: `Harvested +${amount.toFixed(2)} XLM territory yield & +25 Valor Tokens.`,
+        summary: `Collected +${reward.xlm.toFixed(2)} XLM, +${reward.food}F / +${reward.wood}W / +${reward.iron}I & +${reward.valorTokens} Valor.`,
         txHash: receipt.txHash,
         explorerUrl: receipt.explorerUrl,
         ledger: receipt.ledger,
         timestamp: Date.now(),
         onChainMode: receipt.onChainMode,
       });
-      if (wallet.publicKey) {
+      if (wallet.publicKey && receipt.onChainMode === 'soroban') {
         void fetchXlmBalance(wallet.publicKey, 6_000)
-          .then((bal) => setWallet((w) => ({ ...w, xlmBalance: bal.balance })))
+          .then((bal) => setWallet((w) => ({ ...w, xlmBalance: Math.max(bal.balance, w.xlmBalance) })))
           .catch(() => {});
       }
-      pushToast('success', `Harvested +${amount.toFixed(2)} XLM & +25 Valor Tokens!`);
+      pushToast(
+        'success',
+        `Harvested +${reward.xlm.toFixed(2)} XLM, +${reward.food}F / +${reward.wood}W / +${reward.iron}I & +${reward.valorTokens} Valor!`
+      );
     } catch (err: unknown) {
       pushToast('error', formatSorobanError(err));
     } finally {
@@ -655,8 +750,10 @@ export const App: React.FC = () => {
   const handleLaunchAttack = async (
     tile: HexTile,
     sentTroops: TroopCounts,
-    officer: OfficerCard
+    officer: OfficerCard,
+    attackStake: number
   ) => {
+    const safeStake = Math.max(1, Math.min(500, Math.round(Number(attackStake) || 2)));
     setBusyAction('attack');
     try {
       const receipt = await stellarGameService.attack_plot(
@@ -664,7 +761,8 @@ export const App: React.FC = () => {
         tile.id,
         sentTroops,
         officer,
-        ledger
+        ledger,
+        safeStake
       );
       setLedger(receipt.ledger);
 
@@ -683,13 +781,23 @@ export const App: React.FC = () => {
         archers: Math.max(0, prev.archers - outcome.losses.archers),
       }));
 
-      // Award loot
+      // Award loot (scaled slightly by staked escrow commitment on victory)
+      const stakeBonusMult = outcome.victory ? 1 + Math.min(1.5, safeStake * 0.03) : 1;
       setResources((prev) => ({
-        food: prev.food + (outcome.loot.food || 0),
-        wood: prev.wood + (outcome.loot.wood || 0),
-        iron: prev.iron + (outcome.loot.iron || 0),
+        food: prev.food + Math.round((outcome.loot.food || 0) * stakeBonusMult),
+        wood: prev.wood + Math.round((outcome.loot.wood || 0) * stakeBonusMult),
+        iron: prev.iron + Math.round((outcome.loot.iron || 0) * stakeBonusMult),
         valorTokens: prev.valorTokens + (outcome.loot.valorTokens || 0),
       }));
+
+      // Immediately update XLM escrow stake / spoils in Top Bar
+      if (wallet.connected) {
+        const netXlmDelta = outcome.victory ? Number((safeStake * 0.35).toFixed(2)) : -safeStake;
+        setWallet((prev) => ({
+          ...prev,
+          xlmBalance: Math.max(0, Number((prev.xlmBalance + netXlmDelta).toFixed(2))),
+        }));
+      }
 
       // If victory on Rival or NPC Fort, transfer ownership!
       if (outcome.victory && tile.kind !== 'npc_resource') {
@@ -702,6 +810,7 @@ export const App: React.FC = () => {
                   owner: wallet.publicKey || 'PLAYER_HOME',
                   ownerLabel: 'Your Territory',
                   factionColor: '#0ea5e9',
+                  stakeXlm: safeStake,
                   yieldPerTick: Math.max(0.05, t.strongholdLevel * 0.03),
                   scouted: true,
                 }
@@ -721,7 +830,7 @@ export const App: React.FC = () => {
         id: `atk-${Date.now()}`,
         action: tile.kind.startsWith('npc') ? 'RAID' : 'ATTACK',
         title: outcome.victory ? `Conquered ${tile.name}` : `Repelled at ${tile.name}`,
-        summary: `${officer.name} led ${sentTroops.infantry}I/${sentTroops.cavalry}C/${sentTroops.archers}A · ${outcome.rpsSummary}`,
+        summary: `Stake: ${safeStake} XLM · ${officer.name} led ${sentTroops.infantry}I/${sentTroops.cavalry}C/${sentTroops.archers}A · ${outcome.rpsSummary}`,
         txHash: receipt.txHash,
         explorerUrl: receipt.explorerUrl,
         ledger: receipt.ledger,
@@ -1436,11 +1545,14 @@ export const App: React.FC = () => {
 
         <button
           className={`dock-btn ${activeDrawer === 'log' ? 'active' : ''}`}
-          onClick={() => setActiveDrawer('log')}
+          onClick={() => {
+            setActiveDrawer('log');
+            setUnreadCount(0);
+          }}
         >
           <ScrollText size={18} color="#7dd3fc" />
           <span>Battle Log</span>
-          {battleLog.length > 0 && <span className="dock-badge">{battleLog.length}</span>}
+          {unreadCount > 0 && <span className="dock-badge">{unreadCount}</span>}
         </button>
 
         <button className="dock-btn" onClick={() => setShowBriefing(true)}>
@@ -1498,7 +1610,7 @@ export const App: React.FC = () => {
             setCombatOutcome(null);
           }}
           onScout={handleScoutTile}
-          onLaunchAttack={(tile, sent, off) => void handleLaunchAttack(tile, sent, off)}
+          onLaunchAttack={(tile, sent, off, stake) => void handleLaunchAttack(tile, sent, off, stake)}
         />
       )}
 

@@ -154,6 +154,8 @@ export class OrbitWorldEngine {
   private pageHidden = false;
   private isMobileGpu = false;
   private sharedMaterials = new Set<THREE.Material>();
+  private anchorProjVec = new THREE.Vector3();
+  private lastAnchorSig = '';
   private anchorFrameTick = 0;
 
   private lastMacroSig = '';
@@ -186,7 +188,7 @@ export class OrbitWorldEngine {
       powerPreference: this.isMobileGpu ? 'default' : 'high-performance',
     });
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileGpu ? 1.5 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileGpu ? 1.25 : 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -276,9 +278,9 @@ export class OrbitWorldEngine {
     );
     this.scene.add(sky);
 
-    // Custom GLSL Realistic Ocean Water Plane covering the entire 10x10 archipelago horizon
+    // Custom GLSL Realistic Ocean Water Plane (optimized mesh density for high PC & mobile FPS)
     this.oceanMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(420, 420, 96, 96),
+      new THREE.PlaneGeometry(420, 420, 36, 36),
       this.mats.waterMaterial
     );
     this.oceanMesh.rotation.x = -Math.PI / 2;
@@ -292,7 +294,7 @@ export class OrbitWorldEngine {
     const sun = new THREE.DirectionalLight('#fff0d2', 2.45);
     sun.position.set(-34, 52, 32);
     sun.castShadow = true;
-    const shadowRes = this.isMobileGpu ? 1024 : 2048;
+    const shadowRes = this.isMobileGpu ? 512 : 1024;
     sun.shadow.mapSize.set(shadowRes, shadowRes);
     sun.shadow.camera.near = 6;
     sun.shadow.camera.far = 175;
@@ -775,6 +777,7 @@ export class OrbitWorldEngine {
     } else {
       this.hexSelectionRing.visible = false;
     }
+    this.lastAnchorSig = '';
     this.projectAnchors();
   }
 
@@ -1565,6 +1568,7 @@ export class OrbitWorldEngine {
       this.lastMicroSig = sig;
       this.buildSpaciousMicroEstate(buildings, troops, tiers);
     }
+    this.lastAnchorSig = '';
     this.projectAnchors();
   }
 
@@ -4297,6 +4301,7 @@ export class OrbitWorldEngine {
     this.controls.minDistance = mode === 'macro' ? 11 : 10;
     this.controls.maxDistance = cam.maxDist;
     this.transitioningCamera = changed;
+    this.lastAnchorSig = '';
     this.projectAnchors();
   }
 
@@ -4528,18 +4533,24 @@ export class OrbitWorldEngine {
     this.lastViewportH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileGpu ? 1.5 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileGpu ? 1.25 : 1.5));
     this.renderer.setSize(w, h);
     const cam = this.getDefaultCameraVectors(this.viewMode, w);
     this.controls.maxDistance = cam.maxDist;
+    this.lastAnchorSig = '';
     this.projectAnchors();
   };
 
   private projectAnchors(): void {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
+    // Skip redundant React re-renders when camera & viewport haven't moved
+    const camSig = `${this.viewMode}|${w}x${h}|${this.camera.position.x.toFixed(2)},${this.camera.position.y.toFixed(2)},${this.camera.position.z.toFixed(2)}|${this.controls.target.x.toFixed(2)},${this.controls.target.z.toFixed(2)}`;
+    if (camSig === this.lastAnchorSig) return;
+    this.lastAnchorSig = camSig;
+
     const out: Record<string, ScreenAnchor> = {};
-    const v = new THREE.Vector3();
+    const v = this.anchorProjVec;
 
     if (this.viewMode === 'macro') {
       for (const [tileId, pos] of this.macroTileAnchors.entries()) {
@@ -4744,7 +4755,7 @@ export class OrbitWorldEngine {
     }
 
     this.anchorFrameTick++;
-    if (this.anchorFrameTick % 3 === 0) {
+    if (this.anchorFrameTick % 6 === 0) {
       this.projectAnchors();
     }
   };

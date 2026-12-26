@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Coins,
   Eye,
   ExternalLink,
   Loader2,
@@ -27,7 +28,12 @@ interface CombatModalProps {
   outcome: CombatOutcome | null;
   onClose: () => void;
   onScout: (tileId: number) => void;
-  onLaunchAttack: (tile: HexTile, troops: TroopCounts, officer: OfficerCard) => void;
+  onLaunchAttack: (
+    tile: HexTile,
+    troops: TroopCounts,
+    officer: OfficerCard,
+    attackStake: number
+  ) => void;
 }
 
 export const CombatModal: React.FC<CombatModalProps> = ({
@@ -46,6 +52,9 @@ export const CombatModal: React.FC<CombatModalProps> = ({
   const [archers, setArchers] = useState(Math.min(playerTroops.archers, Math.ceil(playerTroops.archers * 0.8)));
   const [officerId, setOfficerId] = useState(
     officers.find((o) => o.equipped)?.id || officers[0].id
+  );
+  const [attackStake, setAttackStake] = useState<number>(
+    Math.max(2, Math.round(tile.stakeXlm || 2))
   );
 
   const selectedOfficer = officers.find((o) => o.id === officerId) || officers[0];
@@ -322,6 +331,57 @@ export const CombatModal: React.FC<CombatModalProps> = ({
           </div>
         </div>
 
+        {/* Combat Escrow Stake (XLM locked on Stellar / Soroban) */}
+        <div className="section-box">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#fef08a', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Coins size={14} color="#7dd3fc" /> COMBAT ESCROW STAKE (XLM)
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {[2, 5, 10, 25].map((presetStake) => (
+                <button
+                  key={presetStake}
+                  type="button"
+                  className={`btn ${attackStake === presetStake ? 'btn-gold' : 'btn-wood'}`}
+                  style={{ padding: '3px 7px', fontSize: 10.5 }}
+                  onClick={() => setAttackStake(presetStake)}
+                >
+                  {presetStake} XLM
+                </button>
+              ))}
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 2 }}>
+            <input
+              type="number"
+              aria-label="Combat Escrow Stake (XLM)"
+              min={1}
+              max={500}
+              step={1}
+              value={attackStake}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                setAttackStake(Number.isFinite(parsed) ? Math.max(1, Math.min(500, Math.round(parsed))) : 1);
+              }}
+              style={{
+                width: 110,
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '1.5px solid rgba(250, 204, 21, 0.55)',
+                background: 'rgba(15, 23, 42, 0.85)',
+                color: '#7dd3fc',
+                fontFamily: 'var(--font-mono)',
+                fontSize: 13,
+                fontWeight: 700,
+              }}
+            />
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+              Locked in Stellar Testnet escrow on <strong style={{ color: '#fef08a' }}>attack_plot</strong>.
+              Higher stakes boost war spoils on victory.
+            </span>
+          </div>
+        </div>
+
         {/* Live Combat Projection */}
         <div
           className="section-box"
@@ -363,14 +423,14 @@ export const CombatModal: React.FC<CombatModalProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-            Soroban: attack_plot(troops, {selectedOfficer.id})
+            Soroban: attack_plot(troops, {selectedOfficer.id}, {attackStake} XLM)
           </span>
           <button
             className="btn btn-crimson"
-            disabled={busy || totalSent === 0}
-            onClick={() => onLaunchAttack(tile, sentTroops, selectedOfficer)}
+            disabled={busy || totalSent === 0 || attackStake < 1}
+            onClick={() => onLaunchAttack(tile, sentTroops, selectedOfficer, attackStake)}
           >
             {busy ? (
               <>
@@ -378,7 +438,7 @@ export const CombatModal: React.FC<CombatModalProps> = ({
               </>
             ) : (
               <>
-                <Sparkles size={14} /> Launch Attack ({totalSent} Troops)
+                <Sparkles size={14} /> Launch Attack ({totalSent} Troops · {attackStake} XLM)
               </>
             )}
           </button>

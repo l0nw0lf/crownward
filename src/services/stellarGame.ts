@@ -6,6 +6,7 @@ import {
 } from '@stellar/freighter-api';
 import {
   BagItem,
+  BattleLogEntry,
   BuildingId,
   BuildingPrereq,
   BuildingState,
@@ -1352,11 +1353,91 @@ async function ensureEscrowAccount(): Promise<void> {
   }
 }
 
+export interface HarvestRewardValues {
+  xlm: number;
+  food: number;
+  wood: number;
+  iron: number;
+  valorTokens: number;
+}
+
 export interface ContractCallReceipt {
   txHash: string;
   explorerUrl: string;
   ledger: number;
   onChainMode: 'soroban' | 'testnet' | 'local';
+  harvestYield?: HarvestRewardValues;
+  stakedXlm?: number;
+}
+
+export interface PersistedUserState {
+  version: number;
+  savedAt: number;
+  tiles: HexTile[];
+  buildings: Record<BuildingId, BuildingState>;
+  resources: Resources;
+  troops: TroopCounts;
+  unitTiers: UnitTiers;
+  officers: OfficerCard[];
+  bag: BagItem[];
+  battleLog: BattleLogEntry[];
+}
+
+export function getWalletStorageKey(connectedAddress: string): string {
+  return `crownward_user_${connectedAddress}`;
+}
+
+export function loadWalletUserState(connectedAddress: string | null): PersistedUserState | null {
+  if (!connectedAddress) return null;
+  try {
+    const raw = localStorage.getItem(getWalletStorageKey(connectedAddress));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedUserState>;
+    if (
+      !parsed ||
+      !Array.isArray(parsed.tiles) ||
+      parsed.tiles.length !== WORLD_TOTAL_TILES ||
+      !parsed.buildings ||
+      !parsed.resources ||
+      !parsed.troops ||
+      !parsed.unitTiers ||
+      !Array.isArray(parsed.officers) ||
+      !Array.isArray(parsed.bag)
+    ) {
+      return null;
+    }
+    return {
+      version: parsed.version ?? 1,
+      savedAt: parsed.savedAt ?? Date.now(),
+      tiles: parsed.tiles,
+      buildings: parsed.buildings,
+      resources: parsed.resources,
+      troops: parsed.troops,
+      unitTiers: parsed.unitTiers,
+      officers: parsed.officers,
+      bag: parsed.bag,
+      battleLog: Array.isArray(parsed.battleLog) ? parsed.battleLog : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveWalletUserState(
+  connectedAddress: string | null,
+  state: Omit<PersistedUserState, 'version' | 'savedAt'>
+): void {
+  if (!connectedAddress) return;
+  try {
+    const payload: PersistedUserState = {
+      version: 1,
+      savedAt: Date.now(),
+      ...state,
+    };
+    localStorage.setItem(getWalletStorageKey(connectedAddress), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
 }
 
 function makeSimulatedReceipt(seedLabel: string, currentLedger: number): ContractCallReceipt {
@@ -1382,25 +1463,35 @@ function makeSimulatedReceipt(seedLabel: string, currentLedger: number): Contrac
  */
 async function pollSorobanTxStatus(
   txHash: string
-): Promise<{ status: 'SUCCESS' | 'FAILED' | 'NOT_FOUND'; ledger?: number }> {
-  const resp = await fetch(SOROBAN_RPC_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'getTransaction',
-      params: { hash: txHash },
-    }),
-  });
+): Promise<{ status: 'SUCCESS' | 'FAILED' | 'NOT_FOUND'; ledger?: number; returnValueXdr?: string }> {
+  const resp = await fetchWithTimeout(
+    SOROBAN_RPC_URL,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getTransaction',
+        params: { hash: txHash },
+      }),
+    },
+    8_000
+  );
   if (!resp.ok) throw new Error(`RPC HTTP ${resp.status}`);
   const data = (await resp.json()) as {
-    result?: { status?: string; ledger?: number };
+    result?: { status?: string; ledger?: number; returnValue?: string };
     error?: { message?: string };
   };
   if (data.error) throw new Error(data.error.message || 'Soroban RPC error');
   const st = data.result?.status;
-  if (st === 'SUCCESS') return { status: 'SUCCESS', ledger: data.result?.ledger };
+  if (st === 'SUCCESS') {
+    return {
+      status: 'SUCCESS',
+      ledger: data.result?.ledger,
+      returnValueXdr: data.result?.returnValue,
+    };
+  }
   if (st === 'FAILED') return { status: 'FAILED', ledger: data.result?.ledger };
   return { status: 'NOT_FOUND' };
 }
@@ -1655,8 +1746,10 @@ export const stellarGameService = {
     plotId: number,
     troops: TroopCounts,
     officer: OfficerCard,
-    currentLedger: number
-  ) {
+    currentLedger: number,
+    attackStake = 2
+  ): Promise<ContractCallReceipt> {
+    const safeStake = Math.max(1, Math.min(500, Math.round(Number(attackStake) || 2)));
     const officerIdx =
       officer.id === 'off_infantry'
         ? 1
@@ -1675,24 +1768,44 @@ export const stellarGameService = {
           StellarSdk.nativeToScVal(officerIdx, { type: 'u32' }),
         ]
       : undefined;
-    return executeStellarHook({
+    const receipt = await executeStellarHook({
       wallet,
       method: 'attack_plot',
-      memo: `CW:ATK:P${plotId}:O${officerIdx}`,
-      stakeXlm: 2,
+      memo: `CW:ATK:P${plotId}:O${officerIdx}:${safeStake}XLM`,
+      stakeXlm: safeStake,
       currentLedger,
       sorobanArgs: args,
     });
+    // When settling via the 6-arg Soroban contract, also anchor the player's combat stake into escrow
+    // if connected & funded, without breaking the deployed contract ABI.
+    if (receipt.onChainMode === 'soroban' && wallet.connected && wallet.publicKey && wallet.funded) {
+      try {
+        await executeAnchoredTestnetTx({
+          wallet,
+          memo: `CW:ESCROW:P${plotId}:${safeStake}XLM`,
+          stakeXlm: safeStake,
+        });
+      } catch {
+        // Keep primary Soroban battle receipt intact if secondary escrow memo hits rate limit
+      }
+    }
+    return { ...receipt, stakedXlm: safeStake };
   },
 
-  async harvest_yield(wallet: WalletInfo, plotId: number, currentLedger: number) {
+  async harvest_yield(
+    wallet: WalletInfo,
+    plotId: number,
+    currentLedger: number,
+    accruedXlm = 0.25,
+    strongholdLevel = 1
+  ): Promise<ContractCallReceipt> {
     const args = wallet.publicKey
       ? [
           new StellarSdk.Address(wallet.publicKey).toScVal(),
           StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
         ]
       : undefined;
-    return executeStellarHook({
+    const receipt = await executeStellarHook({
       wallet,
       method: 'harvest_yield',
       memo: `CW:HARV:P${plotId}`,
@@ -1701,6 +1814,15 @@ export const stellarGameService = {
       sorobanArgs: args,
       allowAnchoredFallbackOnOwnership: true,
     });
+    const lv = Math.max(1, strongholdLevel);
+    const harvestYield: HarvestRewardValues = {
+      xlm: Number(Math.max(0.05, accruedXlm).toFixed(2)),
+      food: 120 * lv,
+      wood: 100 * lv,
+      iron: 75 * lv,
+      valorTokens: 25 + lv * 10,
+    };
+    return { ...receipt, harvestYield };
   },
 };
 
