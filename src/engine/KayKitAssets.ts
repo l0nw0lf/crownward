@@ -177,21 +177,39 @@ interface CachedModel {
   size: THREE.Vector3;
 }
 
+const CHAR_KEYS: AssetKey[] = [
+  'char_knight',
+  'char_rogue_hooded',
+  'char_rogue',
+  'char_barbarian',
+  'char_mage',
+];
+
+const COMPACT_CHAR_KEYS: AssetKey[] = ['char_knight', 'char_rogue_hooded'];
+
 export class KayKitAssetLibrary {
   private loader = new GLTFLoader();
   private cache = new Map<AssetKey, CachedModel>();
   private loadingPromise: Promise<void> | null = null;
   public ready = false;
+  public charactersReady = false;
 
-  public async preloadAll(): Promise<void> {
-    if (this.ready) return;
+  public async preloadAll(opts?: {
+    compactMobile?: boolean;
+    onCoreReady?: () => void;
+    onCharsReady?: () => void;
+  }): Promise<void> {
+    if (this.ready && this.charactersReady) return;
     if (this.loadingPromise) return this.loadingPromise;
 
-    const keys = Object.keys(ASSET_URLS) as AssetKey[];
-    const CONCURRENCY = 6;
-    let cursor = 0;
+    const allKeys = Object.keys(ASSET_URLS) as AssetKey[];
+    const charSet = new Set<AssetKey>(CHAR_KEYS);
+    const coreKeys = allKeys.filter((k) => !charSet.has(k));
+    const charKeys = opts?.compactMobile ? COMPACT_CHAR_KEYS : CHAR_KEYS;
+    const CONCURRENCY = opts?.compactMobile ? 4 : 6;
 
     const loadOne = async (key: AssetKey) => {
+      if (this.cache.has(key)) return;
       try {
         const gltf = await this.loader.loadAsync(ASSET_URLS[key]);
         gltf.scene.traverse((obj) => {
@@ -223,18 +241,30 @@ export class KayKitAssetLibrary {
       }
     };
 
-    const worker = async () => {
-      while (cursor < keys.length) {
-        const idx = cursor++;
-        await loadOne(keys[idx]);
-      }
+    const runPool = async (batch: AssetKey[]) => {
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < batch.length) {
+          const idx = cursor++;
+          await loadOne(batch[idx]);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, batch.length) }, () => worker())
+      );
     };
 
-    this.loadingPromise = Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, keys.length) }, () => worker())
-    ).then(() => {
+    this.loadingPromise = (async () => {
+      // Stage 1: Fast lightweight .gltf architecture/tiles/nature (~2.5 MB) so upgraded buildings appear immediately
+      await runPool(coreKeys);
       this.ready = true;
-    });
+      opts?.onCoreReady?.();
+
+      // Stage 2: Rigged .glb characters (2 rigs on mobile to stay well within iOS/Android VRAM, all 5 on desktop)
+      await runPool(charKeys);
+      this.charactersReady = true;
+      opts?.onCharsReady?.();
+    })();
 
     return this.loadingPromise;
   }
@@ -313,7 +343,10 @@ export class KayKitAssetLibrary {
       timeOffset?: number;
     }
   ): { group: THREE.Group; mixer: THREE.AnimationMixer | null } | null {
-    const entry = this.cache.get(key);
+    // Gracefully alias compact mobile character requests to loaded core rigs
+    const fallbackKey: AssetKey =
+      key === 'char_barbarian' || key === 'char_mage' ? 'char_knight' : 'char_rogue_hooded';
+    const entry = this.cache.get(key) ?? this.cache.get(fallbackKey);
     if (!entry) return null;
 
     const wrapper = new THREE.Group();

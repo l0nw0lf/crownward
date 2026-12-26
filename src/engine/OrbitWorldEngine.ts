@@ -150,6 +150,10 @@ export class OrbitWorldEngine {
   private clock = new THREE.Clock();
   private animId = 0;
   private disposed = false;
+  private contextLost = false;
+  private pageHidden = false;
+  private isMobileGpu = false;
+  private sharedMaterials = new Set<THREE.Material>();
   private anchorFrameTick = 0;
 
   private lastMacroSig = '';
@@ -163,6 +167,9 @@ export class OrbitWorldEngine {
     const h = Math.max(1, container.clientHeight);
     this.lastViewportW = w;
     this.lastViewportH = h;
+    this.isMobileGpu =
+      w < 768 ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && w < 1024);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#8bc6f2');
@@ -175,11 +182,11 @@ export class OrbitWorldEngine {
     this.cameraTargetGoal.copy(initCam.target);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
+      antialias: !this.isMobileGpu,
+      powerPreference: this.isMobileGpu ? 'default' : 'high-performance',
     });
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileGpu ? 1.5 : 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -193,6 +200,9 @@ export class OrbitWorldEngine {
     this.scene.environmentIntensity = 0.72;
 
     this.mats = createRealisticMaterials(this.renderer);
+    for (const val of Object.values(this.mats)) {
+      if (val instanceof THREE.Material) this.sharedMaterials.add(val);
+    }
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -215,27 +225,33 @@ export class OrbitWorldEngine {
     this.bindEvents();
     this.animate();
 
-    // Preload real CC0 KayKit 3D GLTF/GLB assets after initial paint & seamlessly upgrade both scenes
+    // Two-stage KayKit preload: Stage 1 (~2.5MB architecture) upgrades buildings almost immediately;
+    // Stage 2 (rigged .glb characters, compact on mobile) upgrades soldiers without causing mobile OOM.
+    const rebuildActiveView = () => {
+      if (this.disposed || this.contextLost) return;
+      this.upgradeCloudsToKayKit();
+      this.lastMacroSig = '';
+      this.lastMicroSig = '';
+      if (this.viewMode === 'macro' && this.latestMacroArgs) {
+        this.syncMacroMap(this.latestMacroArgs.tiles, this.latestMacroArgs.selectedId);
+      } else if (this.viewMode === 'micro' && this.latestMicroArgs) {
+        this.syncMicroStronghold(
+          this.latestMicroArgs.buildings,
+          this.latestMicroArgs.troops,
+          this.latestMicroArgs.tiers,
+          this.latestMicroArgs.selectedBuildingId
+        );
+      }
+    };
+
     window.setTimeout(() => {
       if (this.disposed) return;
-      void this.assets.preloadAll().then(() => {
-        if (this.disposed) return;
-        this.upgradeCloudsToKayKit();
-        this.lastMacroSig = '';
-        this.lastMicroSig = '';
-        if (this.latestMacroArgs) {
-          this.syncMacroMap(this.latestMacroArgs.tiles, this.latestMacroArgs.selectedId);
-        }
-        if (this.latestMicroArgs) {
-          this.syncMicroStronghold(
-            this.latestMicroArgs.buildings,
-            this.latestMicroArgs.troops,
-            this.latestMicroArgs.tiers,
-            this.latestMicroArgs.selectedBuildingId
-          );
-        }
+      void this.assets.preloadAll({
+        compactMobile: this.isMobileGpu,
+        onCoreReady: rebuildActiveView,
+        onCharsReady: rebuildActiveView,
       });
-    }, 150);
+    }, 100);
   }
 
   private upgradeCloudsToKayKit(): void {
@@ -276,7 +292,8 @@ export class OrbitWorldEngine {
     const sun = new THREE.DirectionalLight('#fff0d2', 2.45);
     sun.position.set(-34, 52, 32);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    const shadowRes = this.isMobileGpu ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowRes, shadowRes);
     sun.shadow.camera.near = 6;
     sun.shadow.camera.far = 175;
     const d = 39;
@@ -388,8 +405,17 @@ export class OrbitWorldEngine {
       group.remove(child);
       child.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
-        if (mesh.geometry && !mesh.userData?.sharedAsset) {
+        if (mesh.userData?.sharedAsset) return;
+        if (mesh.geometry) {
           mesh.geometry.dispose();
+        }
+        if (mesh.material) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            if (m && !this.sharedMaterials.has(m)) {
+              m.dispose();
+            }
+          }
         }
       });
     }
@@ -704,8 +730,13 @@ export class OrbitWorldEngine {
   public syncMacroMap(tiles: HexTile[], selectedId: number | null): void {
     this.latestMacroArgs = { tiles, selectedId };
     this.selectedHexId = selectedId;
+    if (this.viewMode !== 'macro') {
+      this.hexSelectionRing.visible = false;
+      return;
+    }
     const sig =
       (this.assets.ready ? 'K1|' : 'P0|') +
+      (this.assets.charactersReady && !this.isMobileGpu ? 'C1|' : 'C0|') +
       tiles
         .map((t) => `${t.id}:${t.kind}:${t.strongholdLevel}:${t.owner ?? ''}:${t.resourceStock ?? 0}`)
         .join('|');
@@ -939,10 +970,10 @@ export class OrbitWorldEngine {
           this.addOrganicTree(propGroup, -1.08, -0.8, 0.38);
         }
       }
-      // Sculpted rigged KayKit sentry guards standing watch in front of Lv 4 & Lv 5 Boss Citadels (keeps 100-tile map silky 60 FPS!)
+      // Sculpted rigged KayKit sentry guards standing watch in front of Lv 4 & Lv 5 Boss Citadels (skip heavy rigs on mobile macro map!)
       if (tile.strongholdLevel >= 4) {
         for (const gx of [-0.46, 0.46]) {
-          if (this.assets.ready) {
+          if (this.assets.charactersReady && !this.isMobileGpu) {
             const spawned = this.assets.spawnAnimatedCharacter(
               tile.kind === 'npc_fort' ? 'char_barbarian' : 'char_knight',
               {
@@ -1520,21 +1551,21 @@ export class OrbitWorldEngine {
   ): void {
     this.latestMicroArgs = { buildings, troops, tiers, selectedBuildingId };
     this.selectedBuildingId = selectedBuildingId;
+    if (this.viewMode !== 'micro') return;
     const sig =
       (this.assets.ready ? 'K1|' : 'P0|') +
+      (this.assets.charactersReady ? 'C1|' : 'C0|') +
       Object.values(buildings)
         .map((b) => `${b.id}:${b.level}:${b.upgradingUntil ? 1 : 0}`)
         .join('|') +
-      `#${Math.min(8, Math.floor(troops.infantry / 12))}-${Math.min(6, Math.floor(troops.cavalry / 10))}-${Math.min(8, Math.floor(troops.archers / 12))}` +
+      `#${Math.min(this.isMobileGpu ? 4 : 8, Math.floor(troops.infantry / 12))}-${Math.min(this.isMobileGpu ? 3 : 6, Math.floor(troops.cavalry / 10))}-${Math.min(this.isMobileGpu ? 4 : 8, Math.floor(troops.archers / 12))}` +
       `#${tiers.infantry}${tiers.cavalry}${tiers.archers}`;
 
     if (sig !== this.lastMicroSig) {
       this.lastMicroSig = sig;
       this.buildSpaciousMicroEstate(buildings, troops, tiers);
     }
-    if (this.viewMode === 'micro') {
-      this.projectAnchors();
-    }
+    this.projectAnchors();
   }
 
   /**
@@ -1552,6 +1583,11 @@ export class OrbitWorldEngine {
         rotY: (hash % 8) * (Math.PI / 4),
       });
       if (cluster) {
+        if (this.isMobileGpu) {
+          cluster.traverse((o) => {
+            if ((o as THREE.Mesh).isMesh) o.castShadow = false;
+          });
+        }
         g.add(cluster);
         parent.add(g);
         return;
@@ -1682,7 +1718,7 @@ export class OrbitWorldEngine {
     };
 
     const forestGroup = new THREE.Group();
-    const totalTrees = 150;
+    const totalTrees = this.isMobileGpu ? 52 : 150;
     let placed = 0;
     let attempts = 0;
 
@@ -2184,9 +2220,10 @@ export class OrbitWorldEngine {
       [new THREE.Vector3(4.2, 0.08, 7.6), new THREE.Vector3(-2.6, 0.08, 8.6), '#7c3f2e', 'bucket', 'char_rogue_hooded'],
       [new THREE.Vector3(-6.2, 0.08, 2.2), new THREE.Vector3(5.6, 0.08, 2.2), '#6b5344', 'basket', 'char_knight'],
     ];
-    for (let i = 0; i < walkRoutes.length; i++) {
+    const walkLimit = this.isMobileGpu ? 2 : walkRoutes.length;
+    for (let i = 0; i < walkLimit; i++) {
       const [pA, pB, col, prop, charKey] = walkRoutes[i];
-      if (this.assets.ready) {
+      if (this.assets.charactersReady) {
         const spawned = this.assets.spawnAnimatedCharacter(charKey, {
           x: pA.x,
           y: 0.08,
@@ -3030,7 +3067,7 @@ export class OrbitWorldEngine {
       'char_knight' | 'char_barbarian' | 'char_rogue_hooded' | 'char_mage',
       number,
     ][]) {
-      if (this.assets.ready) {
+      if (this.assets.charactersReady) {
         const officer = this.assets.spawnAnimatedCharacter(charKey, {
           x: ox,
           y: 0.34,
@@ -3222,14 +3259,15 @@ export class OrbitWorldEngine {
       kind === 'barracks' ? '#1d4ed8' : kind === 'stables' ? '#6d28d9' : '#15803d';
     const unitCls =
       kind === 'barracks' ? 'infantry' : kind === 'stables' ? 'cavalry' : 'archers';
-    for (let i = 0; i < soldierCount; i++) {
+    const renderCount = this.isMobileGpu ? Math.min(soldierCount, 3) : soldierCount;
+    for (let i = 0; i < renderCount; i++) {
       const col = i % 4;
       const row = Math.floor(i / 4);
       this.addArticulatedUnit(g, -0.6 + col * 1.12, 0.08, 2.2 + row * 1.12, tunicColor, unitCls, tier);
     }
 
     // Add a real rigged KayKit Cavalry Captain standing beside the Stables Dais!
-    if (kind === 'stables' && this.assets.ready) {
+    if (kind === 'stables' && this.assets.charactersReady) {
       const cap = this.assets.spawnAnimatedCharacter('char_barbarian', {
         x: 2.95,
         y: 0.08,
@@ -3372,7 +3410,7 @@ export class OrbitWorldEngine {
     tier: 1 | 2 | 3
   ): void {
     // Use real rigged & animated CC0 KayKit Adventurer characters (.glb) for Infantry & Archers!
-    if (this.assets.ready && cls !== 'cavalry') {
+    if (this.assets.charactersReady && cls !== 'cavalry') {
       const charKey = cls === 'infantry' ? 'char_knight' : 'char_rogue_hooded';
       const tierBoost = tier === 3 ? 1.12 : tier === 2 ? 1.05 : 1.0;
       const spawned = this.assets.spawnAnimatedCharacter(charKey, {
@@ -4214,7 +4252,7 @@ export class OrbitWorldEngine {
   }
 
   public setViewMode(mode: ViewMode): void {
-    if (this.viewMode === mode) return;
+    const changed = this.viewMode !== mode;
     this.viewMode = mode;
 
     this.macroGroup.visible = mode === 'macro';
@@ -4225,12 +4263,40 @@ export class OrbitWorldEngine {
     this.hexSelectionRing.visible = mode === 'macro' && this.selectedHexId !== null;
     this.hoverHighlightRing.visible = false;
 
+    // On mobile GPUs, unload the hidden scene so VRAM never holds BOTH 100-tile Macro & 45x45 Stronghold simultaneously
+    if (this.isMobileGpu && changed) {
+      if (mode === 'micro') {
+        this.clearGroup(this.macroGroup);
+        this.macroHitMeshes = [];
+        this.macroMixers = [];
+        this.lastMacroSig = '';
+      } else {
+        this.clearGroup(this.microGroup);
+        this.microHitMeshes = [];
+        this.microMixers = [];
+        this.kaykitWalkers = [];
+        this.lastMicroSig = '';
+      }
+    }
+
+    // Lazily build whichever scene just became active
+    if (mode === 'macro' && this.latestMacroArgs) {
+      this.syncMacroMap(this.latestMacroArgs.tiles, this.latestMacroArgs.selectedId);
+    } else if (mode === 'micro' && this.latestMicroArgs) {
+      this.syncMicroStronghold(
+        this.latestMicroArgs.buildings,
+        this.latestMicroArgs.troops,
+        this.latestMicroArgs.tiers,
+        this.latestMicroArgs.selectedBuildingId
+      );
+    }
+
     const cam = this.getDefaultCameraVectors(mode);
     this.cameraPosGoal.copy(cam.pos);
     this.cameraTargetGoal.copy(cam.target);
     this.controls.minDistance = mode === 'macro' ? 11 : 10;
     this.controls.maxDistance = cam.maxDist;
-    this.transitioningCamera = true;
+    this.transitioningCamera = changed;
     this.projectAnchors();
   }
 
@@ -4308,6 +4374,9 @@ export class OrbitWorldEngine {
     el.addEventListener('pointerup', this.onPointerUp);
     el.addEventListener('pointercancel', this.onPointerCancel);
     el.addEventListener('pointerleave', this.onPointerLeave);
+    el.addEventListener('webglcontextlost', this.onContextLost, false);
+    el.addEventListener('webglcontextrestored', this.onContextRestored, false);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('resize', this.onResize);
     window.addEventListener('orientationchange', this.onResize);
     if (typeof ResizeObserver !== 'undefined') {
@@ -4315,6 +4384,51 @@ export class OrbitWorldEngine {
       this.resizeObserver.observe(this.container);
     }
   }
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    cancelAnimationFrame(this.animId);
+    this.animId = 0;
+  };
+
+  private onContextRestored = (): void => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    try {
+      this.scene.environment = createSunlitIBL(this.renderer);
+      this.lastMacroSig = '';
+      this.lastMicroSig = '';
+      if (this.viewMode === 'macro' && this.latestMacroArgs) {
+        this.syncMacroMap(this.latestMacroArgs.tiles, this.latestMacroArgs.selectedId);
+      } else if (this.viewMode === 'micro' && this.latestMicroArgs) {
+        this.syncMicroStronghold(
+          this.latestMicroArgs.buildings,
+          this.latestMicroArgs.troops,
+          this.latestMicroArgs.tiers,
+          this.latestMicroArgs.selectedBuildingId
+        );
+      }
+      this.clock.getDelta();
+      if (!this.pageHidden && this.animId === 0) {
+        this.animate();
+      }
+    } catch {
+      // Recover on next render tick
+    }
+  };
+
+  private onVisibilityChange = (): void => {
+    if (this.disposed) return;
+    this.pageHidden = document.hidden;
+    if (this.pageHidden) {
+      cancelAnimationFrame(this.animId);
+      this.animId = 0;
+    } else if (!this.contextLost && this.animId === 0) {
+      this.clock.getDelta();
+      this.animate();
+    }
+  };
 
   private onPointerMove = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') return;
@@ -4414,7 +4528,7 @@ export class OrbitWorldEngine {
     this.lastViewportH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileGpu ? 1.5 : 2));
     this.renderer.setSize(w, h);
     const cam = this.getDefaultCameraVectors(this.viewMode, w);
     this.controls.maxDistance = cam.maxDist;
@@ -4452,8 +4566,12 @@ export class OrbitWorldEngine {
   }
 
   private animate = (): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost || this.pageHidden) {
+      this.animId = 0;
+      return;
+    }
     this.animId = requestAnimationFrame(this.animate);
+    if (this.renderer.getContext().isContextLost()) return;
 
     const dt = Math.min(0.05, this.clock.getDelta());
     const t = this.clock.elapsedTime;
@@ -4640,10 +4758,15 @@ export class OrbitWorldEngine {
     el.removeEventListener('pointerup', this.onPointerUp);
     el.removeEventListener('pointercancel', this.onPointerCancel);
     el.removeEventListener('pointerleave', this.onPointerLeave);
+    el.removeEventListener('webglcontextlost', this.onContextLost);
+    el.removeEventListener('webglcontextrestored', this.onContextRestored);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('orientationchange', this.onResize);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.clearGroup(this.macroGroup);
+    this.clearGroup(this.microGroup);
     this.controls.dispose();
     this.renderer.dispose();
     if (el.parentElement) el.parentElement.removeChild(el);

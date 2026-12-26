@@ -58,7 +58,9 @@ import {
   createInitialOfficers,
   explorerTxUrl,
   fetchLatestLedger,
+  fetchOnChainPlots,
   fetchXlmBalance,
+  formatSorobanError,
   fundWithFriendbot,
   getBuildingPrerequisites,
   getBuildingUpgradeCost,
@@ -132,6 +134,8 @@ export const App: React.FC = () => {
   const [showBriefing, setShowBriefing] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [friendbotBusy, setFriendbotBusy] = useState<boolean>(false);
+  const [friendbotStatus, setFriendbotStatus] = useState<string | null>(null);
+  const [friendbotError, setFriendbotError] = useState<string | null>(null);
 
   const [anchors, setAnchors] = useState<Record<string, ScreenAnchor>>({});
   const [hoverLabel, setHoverLabel] = useState<{
@@ -227,114 +231,198 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [pushToast]);
 
-  // 5-second tick: passive Farm / Waterwheel / Iron Mine accumulation + Stellar ledger sync
+  // 8-second tick: passive Farm / Waterwheel / Iron Mine accumulation + non-overlapping Stellar ledger sync
   useEffect(() => {
     let alive = true;
+    let inFlight = false;
     const sync = async () => {
-      const latest = await fetchLatestLedger();
-      if (!alive) return;
-      setLedger((prev) => (latest > prev ? latest : prev + 1));
+      if (inFlight || (typeof document !== 'undefined' && document.hidden)) return;
+      inFlight = true;
+      try {
+        const latest = await fetchLatestLedger();
+        if (!alive) return;
+        setLedger((prev) => (latest > prev ? latest : prev + 1));
 
-      setBuildings((prev) => ({
-        ...prev,
-        farm: {
-          ...prev.farm,
-          pendingCollect: Math.min(
-            999,
-            (prev.farm.pendingCollect || 0) + Math.round(prev.farm.level * 22 * economyBoostMult)
-          ),
-        },
-        orchard: {
-          ...prev.orchard,
-          pendingCollect: Math.min(
-            999,
-            (prev.orchard.pendingCollect || 0) +
-              Math.round(prev.orchard.level * 18 * economyBoostMult)
-          ),
-        },
-        fishery: {
-          ...prev.fishery,
-          pendingCollect: Math.min(
-            999,
-            (prev.fishery.pendingCollect || 0) +
-              Math.round(prev.fishery.level * 16 * economyBoostMult)
-          ),
-        },
-        lumber_mill: {
-          ...prev.lumber_mill,
-          pendingCollect: Math.min(
-            999,
-            (prev.lumber_mill.pendingCollect || 0) +
-              Math.round(prev.lumber_mill.level * 20 * economyBoostMult)
-          ),
-        },
-        iron_mine: {
-          ...prev.iron_mine,
-          pendingCollect: Math.min(
-            999,
-            (prev.iron_mine.pendingCollect || 0) +
-              Math.round(prev.iron_mine.level * 16 * economyBoostMult)
-          ),
-        },
-      }));
+        setBuildings((prev) => ({
+          ...prev,
+          farm: {
+            ...prev.farm,
+            pendingCollect: Math.min(
+              999,
+              (prev.farm.pendingCollect || 0) + Math.round(prev.farm.level * 22 * economyBoostMult)
+            ),
+          },
+          orchard: {
+            ...prev.orchard,
+            pendingCollect: Math.min(
+              999,
+              (prev.orchard.pendingCollect || 0) +
+                Math.round(prev.orchard.level * 18 * economyBoostMult)
+            ),
+          },
+          fishery: {
+            ...prev.fishery,
+            pendingCollect: Math.min(
+              999,
+              (prev.fishery.pendingCollect || 0) +
+                Math.round(prev.fishery.level * 16 * economyBoostMult)
+            ),
+          },
+          lumber_mill: {
+            ...prev.lumber_mill,
+            pendingCollect: Math.min(
+              999,
+              (prev.lumber_mill.pendingCollect || 0) +
+                Math.round(prev.lumber_mill.level * 20 * economyBoostMult)
+            ),
+          },
+          iron_mine: {
+            ...prev.iron_mine,
+            pendingCollect: Math.min(
+              999,
+              (prev.iron_mine.pendingCollect || 0) +
+                Math.round(prev.iron_mine.level * 16 * economyBoostMult)
+            ),
+          },
+        }));
 
-      setTiles((prev) =>
-        prev.map((t) =>
-          t.kind === 'player'
-            ? {
-                ...t,
-                pendingXlmYield: Number((t.pendingXlmYield + t.yieldPerTick).toFixed(3)),
-              }
-            : t
-        )
-      );
+        setTiles((prev) =>
+          prev.map((t) =>
+            t.kind === 'player'
+              ? {
+                  ...t,
+                  pendingXlmYield: Number((t.pendingXlmYield + t.yieldPerTick).toFixed(3)),
+                }
+              : t
+          )
+        );
 
-      if (wallet.publicKey) {
-        try {
-          const bal = await fetchXlmBalance(wallet.publicKey);
-          if (alive) {
-            setWallet((w) =>
-              w.publicKey === wallet.publicKey
-                ? { ...w, xlmBalance: bal.balance, funded: bal.funded }
-                : w
-            );
+        if (wallet.publicKey) {
+          try {
+            const bal = await fetchXlmBalance(wallet.publicKey, 6_000);
+            if (alive) {
+              setWallet((w) =>
+                w.publicKey === wallet.publicKey
+                  ? { ...w, xlmBalance: bal.balance, funded: bal.funded }
+                  : w
+              );
+            }
+          } catch {
+            // ignore transient poll error
           }
-        } catch {
-          // ignore transient poll error
         }
+      } finally {
+        inFlight = false;
       }
     };
 
     void sync();
-    const id = window.setInterval(sync, 5000);
+    const id = window.setInterval(sync, 8000);
     return () => {
       alive = false;
       window.clearInterval(id);
     };
   }, [economyBoostMult, wallet.publicKey]);
 
-  // Wallet: Explicit Built-In Testnet Burner creation + Friendbot (ONLY when user clicks it inside Wallet Modal!)
+  // Sync live on-chain plot ownership from Soroban so already-claimed plots show up accurately on the World Map
+  useEffect(() => {
+    let alive = true;
+    const syncChainPlots = async () => {
+      const chainPlots = await fetchOnChainPlots();
+      if (!alive || chainPlots.length === 0) return;
+      const byId = new Map(chainPlots.map((p) => [p.id, p]));
+      setTiles((prev) =>
+        prev.map((t) => {
+          const cp = byId.get(t.id);
+          if (!cp || !cp.owner) return t;
+          // Keep starter Plot #43 as the player's local Stronghold view even when seeded to deployer on-chain
+          if (t.id === PLAYER_HOME_TILE_ID) return t;
+          if (wallet.publicKey && cp.owner === wallet.publicKey) {
+            return {
+              ...t,
+              kind: 'player',
+              owner: cp.owner,
+              ownerLabel: 'Your Territory',
+              factionColor: '#0ea5e9',
+              strongholdLevel: Math.max(t.strongholdLevel, cp.strongholdLevel, 1),
+              yieldPerTick: Math.max(t.yieldPerTick, 0.04),
+            };
+          }
+          // Mark any empty frontier hex already claimed by another player on-chain as an occupied Rival outpost
+          if (t.kind === 'empty') {
+            return {
+              ...t,
+              kind: 'rival',
+              owner: cp.owner,
+              ownerLabel: `Lord ${shortenAddress(cp.owner)}`,
+              factionColor: '#f59e0b',
+              strongholdLevel: Math.max(1, cp.strongholdLevel),
+              stakeXlm: CLAIM_STAKE_XLM,
+            };
+          }
+          return t;
+        })
+      );
+    };
+    void syncChainPlots();
+    return () => {
+      alive = false;
+    };
+  }, [wallet.publicKey]);
+
+  // Wallet: Fast Built-In Testnet Burner creation + Friendbot (with clear step feedback & strict timeouts!)
   const handleCreateBurnerAndFund = useCallback(async () => {
     setFriendbotBusy(true);
+    setFriendbotError(null);
+    setFriendbotStatus('Checking local Testnet keypair...');
     try {
       const kp = getOrCreateJudgeKeypair();
       const targetPub = kp.publicKey();
-      pushToast('info', 'Creating Stellar Testnet keypair & requesting 10,000 free XLM from Friendbot...');
+
+      // Fast path: if this browser's keypair is already funded on Stellar Testnet, connect immediately (<1s)!
+      try {
+        const existing = await fetchXlmBalance(targetPub, 4_500);
+        if (existing.funded && existing.balance >= 10) {
+          setWallet({
+            connected: true,
+            mode: 'burner',
+            publicKey: targetPub,
+            xlmBalance: existing.balance,
+            funded: true,
+          });
+          setShowWalletModal(false);
+          pushToast('success', `Built-in Testnet Keypair active (${existing.balance.toFixed(1)} XLM).`);
+          return;
+        }
+      } catch {
+        // Proceed straight to Friendbot if pre-check timed out or returned 404
+      }
+
+      setFriendbotStatus('Requesting 10,000 XLM from Stellar Friendbot...');
+      pushToast('info', 'Requesting 10,000 free XLM from Stellar Friendbot...');
       const res = await fundWithFriendbot(targetPub);
-      const bal = await fetchXlmBalance(targetPub);
+
+      // Quick balance verification (4.5s max); if Friendbot succeeded, connect immediately with 10,000 XLM and sync asynchronously
+      setFriendbotStatus('Syncing Testnet balance...');
+      let balance = 10000;
+      try {
+        const bal = await fetchXlmBalance(targetPub, 4_500);
+        if (bal.funded) balance = bal.balance;
+      } catch {
+        // Friendbot already confirmed funding; background poller will refresh exact balance
+      }
+
       setWallet({
         connected: true,
         mode: 'burner',
         publicKey: targetPub,
-        xlmBalance: bal.balance,
-        funded: bal.funded,
+        xlmBalance: balance,
+        funded: true,
       });
 
       if (res.alreadyFunded) {
-        pushToast('success', `Built-in Testnet Keypair active (${bal.balance.toFixed(1)} XLM).`);
+        pushToast('success', `Built-in Testnet Keypair active (${balance.toFixed(1)} XLM).`);
       } else {
-        const curL = await fetchLatestLedger();
-        setLedger(curL);
         appendLog({
           id: `fb-${Date.now()}`,
           action: 'FRIENDBOT',
@@ -342,7 +430,7 @@ export const App: React.FC = () => {
           summary: `Friendbot credited ${shortenAddress(targetPub)} with 10,000 Testnet XLM.`,
           txHash: res.txHash,
           explorerUrl: explorerTxUrl(res.txHash),
-          ledger: curL,
+          ledger,
           timestamp: Date.now(),
           onChainMode: 'testnet',
         });
@@ -350,11 +438,14 @@ export const App: React.FC = () => {
       }
       setShowWalletModal(false);
     } catch (err: unknown) {
-      pushToast('error', err instanceof Error ? err.message : 'Friendbot request failed.');
+      const msg = formatSorobanError(err);
+      setFriendbotError(msg);
+      pushToast('error', msg);
     } finally {
       setFriendbotBusy(false);
+      setFriendbotStatus(null);
     }
-  }, [appendLog, pushToast]);
+  }, [appendLog, ledger, pushToast]);
 
   const handleFundExistingWallet = useCallback(async () => {
     if (!wallet.publicKey) {
@@ -466,12 +557,30 @@ export const App: React.FC = () => {
         onChainMode: receipt.onChainMode,
       });
       if (wallet.publicKey) {
-        const bal = await fetchXlmBalance(wallet.publicKey);
-        setWallet((w) => ({ ...w, xlmBalance: bal.balance }));
+        void fetchXlmBalance(wallet.publicKey, 6_000)
+          .then((bal) => setWallet((w) => ({ ...w, xlmBalance: bal.balance })))
+          .catch(() => {});
       }
       pushToast('success', `Claimed ${tile.name}! Wooden Outpost (Lv.1) raised.`);
     } catch (err: unknown) {
-      pushToast('error', err instanceof Error ? err.message : 'Claim failed.');
+      const msg = formatSorobanError(err);
+      if (msg.includes('already claimed on-chain')) {
+        setTiles((prev) =>
+          prev.map((t) =>
+            t.id === tile.id && t.kind === 'empty'
+              ? {
+                  ...t,
+                  kind: 'rival',
+                  ownerLabel: 'Rival Commander',
+                  factionColor: '#f59e0b',
+                  strongholdLevel: 1,
+                  stakeXlm: CLAIM_STAKE_XLM,
+                }
+              : t
+          )
+        );
+      }
+      pushToast('error', msg);
     } finally {
       setBusyAction(null);
     }
@@ -525,9 +634,14 @@ export const App: React.FC = () => {
         timestamp: Date.now(),
         onChainMode: receipt.onChainMode,
       });
+      if (wallet.publicKey) {
+        void fetchXlmBalance(wallet.publicKey, 6_000)
+          .then((bal) => setWallet((w) => ({ ...w, xlmBalance: bal.balance })))
+          .catch(() => {});
+      }
       pushToast('success', `Harvested +${amount.toFixed(2)} XLM & +25 Valor Tokens!`);
     } catch (err: unknown) {
-      pushToast('error', err instanceof Error ? err.message : 'Harvest failed.');
+      pushToast('error', formatSorobanError(err));
     } finally {
       setBusyAction(null);
     }
@@ -619,11 +733,12 @@ export const App: React.FC = () => {
 
       setCombatOutcome(outcome);
       if (wallet.publicKey) {
-        const bal = await fetchXlmBalance(wallet.publicKey);
-        setWallet((w) => ({ ...w, xlmBalance: bal.balance }));
+        void fetchXlmBalance(wallet.publicKey, 6_000)
+          .then((bal) => setWallet((w) => ({ ...w, xlmBalance: bal.balance })))
+          .catch(() => {});
       }
     } catch (err: unknown) {
-      pushToast('error', err instanceof Error ? err.message : 'Attack failed.');
+      pushToast('error', formatSorobanError(err));
     } finally {
       setBusyAction(null);
     }
@@ -704,7 +819,7 @@ export const App: React.FC = () => {
           onChainMode: receipt.onChainMode,
         });
       } catch (err: unknown) {
-        pushToast('error', err instanceof Error ? err.message : 'On-chain keep upgrade failed.');
+        pushToast('error', formatSorobanError(err));
       }
     } else {
       pushToast('info', `${b.name} upgrade to Lv.${targetLv} started (${Math.round(cost.durationMs / 1000)}s).`);
@@ -1415,6 +1530,8 @@ export const App: React.FC = () => {
         <WalletConnectModal
           wallet={wallet}
           friendbotBusy={friendbotBusy}
+          friendbotStatus={friendbotStatus}
+          friendbotError={friendbotError}
           onClose={() => setShowWalletModal(false)}
           onConnectFreighter={handleConnectFreighter}
           onCreateBurnerAndFund={handleCreateBurnerAndFund}

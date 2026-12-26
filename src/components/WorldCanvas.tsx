@@ -71,10 +71,10 @@ export const WorldCanvas: React.FC<WorldCanvasProps> = ({
     });
     engineRef.current = engine;
 
-    // Immediately populate initial state right after mount
+    // Register initial state; engine lazily builds only the active view to protect mobile GPU VRAM
+    engine.setViewMode(viewMode);
     engine.syncMacroMap(tiles, selectedHexId);
     engine.syncMicroStronghold(buildings, troops, unitTiers, selectedBuildingId);
-    engine.setViewMode(viewMode);
 
     return () => {
       engine.dispose();

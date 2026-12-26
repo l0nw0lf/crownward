@@ -300,6 +300,8 @@ export const BagModal: React.FC<{
 export const WalletConnectModal: React.FC<{
   wallet: WalletInfo;
   friendbotBusy: boolean;
+  friendbotStatus?: string | null;
+  friendbotError?: string | null;
   onClose: () => void;
   onConnectFreighter: () => Promise<void>;
   onCreateBurnerAndFund: () => Promise<void>;
@@ -308,6 +310,8 @@ export const WalletConnectModal: React.FC<{
 }> = ({
   wallet,
   friendbotBusy,
+  friendbotStatus,
+  friendbotError,
   onClose,
   onConnectFreighter,
   onCreateBurnerAndFund,
@@ -495,7 +499,8 @@ export const WalletConnectModal: React.FC<{
               >
                 {friendbotBusy ? (
                   <>
-                    <Loader2 size={14} className="spin" /> Creating &amp; Funding via Friendbot...
+                    <Loader2 size={14} className="spin" />{' '}
+                    {friendbotStatus || 'Creating & Funding via Friendbot...'}
                   </>
                 ) : (
                   <>
@@ -503,6 +508,21 @@ export const WalletConnectModal: React.FC<{
                   </>
                 )}
               </button>
+              {friendbotError && (
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: '#fecaca',
+                    background: 'rgba(127, 29, 29, 0.45)',
+                    border: '1px solid rgba(248, 113, 113, 0.5)',
+                    borderRadius: 8,
+                    padding: '7px 10px',
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {friendbotError}
+                </div>
+              )}
             </div>
           </>
         )}
