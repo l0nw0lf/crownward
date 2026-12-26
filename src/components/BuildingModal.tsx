@@ -1,0 +1,443 @@
+import React, { useState } from 'react';
+import {
+  ArrowRight,
+  Castle,
+  CheckCircle2,
+  Coins,
+  FastForward,
+  Hammer,
+  Lock,
+  Shield,
+  Sparkles,
+  Swords,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  BuildingId,
+  BuildingState,
+  Resources,
+  TroopClass,
+  TroopCounts,
+  UnitTiers,
+} from '../types/game';
+import {
+  MAX_BUILDERS,
+  UNIT_TIER_INFO,
+  getBuildingPrerequisites,
+  getBuildingUpgradeCost,
+} from '../services/stellarGame';
+
+interface BuildingModalProps {
+  building: BuildingState;
+  allBuildings: Record<BuildingId, BuildingState>;
+  resources: Resources;
+  troops: TroopCounts;
+  unitTiers: UnitTiers;
+  activeBuilders: number;
+  builderDiscountPct: number;
+  speedupCount: number;
+  nowMs: number;
+  onClose: () => void;
+  onSelectOtherBuilding: (id: BuildingId) => void;
+  onStartUpgrade: (id: BuildingId) => void;
+  onUseSpeedup: () => void;
+  onTrainTroops: (cls: TroopClass, count: number) => void;
+  onUpgradeUnitTier: (cls: TroopClass) => void;
+  onCollectBuilding: (id: BuildingId) => void;
+  onOpenOfficers: () => void;
+}
+
+export const BuildingModal: React.FC<BuildingModalProps> = ({
+  building,
+  allBuildings,
+  resources,
+  troops,
+  unitTiers,
+  activeBuilders,
+  builderDiscountPct,
+  speedupCount,
+  nowMs,
+  onClose,
+  onSelectOtherBuilding,
+  onStartUpgrade,
+  onUseSpeedup,
+  onTrainTroops,
+  onUpgradeUnitTier,
+  onCollectBuilding,
+  onOpenOfficers,
+}) => {
+  const [trainQty, setTrainQty] = useState<number>(10);
+
+  const isMax = building.level >= building.maxLevel;
+  const nextLevel = building.level + 1;
+  const prereqs = isMax ? [] : getBuildingPrerequisites(building.id, nextLevel);
+  const cost = isMax ? null : getBuildingUpgradeCost(building.id, nextLevel, builderDiscountPct);
+
+  const prereqsMet = prereqs.every(
+    (p) => allBuildings[p.buildingId].level >= p.minLevel
+  );
+  const canAffordUpgrade =
+    Boolean(cost) &&
+    resources.food >= cost!.food &&
+    resources.wood >= cost!.wood &&
+    resources.iron >= cost!.iron;
+
+  const isUpgrading = Boolean(building.upgradingUntil && building.upgradingUntil > nowMs);
+  const remainingSec = isUpgrading
+    ? Math.max(0, Math.ceil((building.upgradingUntil! - nowMs) / 1000))
+    : 0;
+
+  const troopClass = building.troopClass;
+  const currentTier = troopClass ? unitTiers[troopClass] : null;
+  const nextTier = currentTier && currentTier < 3 ? ((currentTier + 1) as 2 | 3) : null;
+  const currentUnitSpec = troopClass && currentTier ? UNIT_TIER_INFO[troopClass][currentTier] : null;
+  const nextUnitSpec = troopClass && nextTier ? UNIT_TIER_INFO[troopClass][nextTier] : null;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="royal-panel modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <Castle size={20} color="#fbbf24" />
+            <span>
+              {building.name}{' '}
+              <span style={{ fontSize: 13, color: '#7dd3fc', fontFamily: 'var(--font-mono)' }}>
+                Lv. {building.level} / {building.maxLevel}
+              </span>
+            </span>
+          </div>
+          <button className="close-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <p style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+          {building.description}
+        </p>
+
+        {/* Visual Upgrade Evolution Preview */}
+        <div
+          style={{
+            padding: '7px 10px',
+            borderRadius: 8,
+            background: 'rgba(250, 204, 21, 0.1)',
+            border: '1px solid rgba(250, 204, 21, 0.35)',
+            fontSize: 11.5,
+            color: '#fef08a',
+          }}
+        >
+          <strong>Visual Evolution:</strong> {building.upgradeVisualNote}
+          {building.id === 'foundry' && (
+            <span style={{ color: '#4ade80', marginLeft: 8 }}>
+              (Active Bonus: +{building.level * 6}% All Army Power)
+            </span>
+          )}
+          {building.id === 'watchtower' && (
+            <span style={{ color: '#7dd3fc', marginLeft: 8 }}>
+              (Active Bonus: +{building.level * 8}% Territory Yield)
+            </span>
+          )}
+        </div>
+
+        {/* Economy Building Quick Collect */}
+        {building.produces && (
+          <div className="section-box">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#fef08a' }}>
+                  PASSIVE {building.produces.toUpperCase()} PRODUCTION
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Output: <strong>+{building.level * 22} {building.produces}</strong> / 5s · Ready:{' '}
+                  <strong style={{ color: '#4ade80' }}>
+                    {Math.floor(building.pendingCollect || 0)}
+                  </strong>
+                </div>
+              </div>
+              <button
+                className="btn btn-gold"
+                disabled={(building.pendingCollect || 0) < 1}
+                onClick={() => onCollectBuilding(building.id)}
+              >
+                <Coins size={14} /> Collect
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* War Room Quick Link to Officer Cards */}
+        {building.id === 'war_room' && (
+          <div className="section-box">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: '#fef08a' }}>
+                  OFFICER COMMAND ACADEMY
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  Assign &amp; level up your 4 starter Officers to boost combat and gathering.
+                </div>
+              </div>
+              <button className="btn btn-blue" onClick={onOpenOfficers}>
+                <Users size={14} /> Manage Officers
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Military Building: Arcane Upgrade Portal (Unit Tiers T1 -> T2 -> T3) + Troop Training */}
+        {troopClass && currentUnitSpec && currentTier && (
+          <>
+            {/* Unit Tier Arcane Portal Upgrade (Image 3 style!) */}
+            <div className="parchment-card" style={{ padding: 12 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 8,
+                }}
+              >
+                <div style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: 13.5 }}>
+                  ARCANE PORTAL · UNIT TIER UPGRADE
+                </div>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    background: '#1e3a8a',
+                    color: '#fff',
+                    padding: '2px 8px',
+                    borderRadius: 99,
+                  }}
+                >
+                  TIER {currentTier} / 3
+                </span>
+              </div>
+
+              {nextUnitSpec && nextTier ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      background: 'rgba(120, 80, 30, 0.1)',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 12.5 }}>{currentUnitSpec.name}</div>
+                      <div style={{ fontSize: 11, opacity: 0.8 }}>
+                        Power: {currentUnitSpec.power} / unit
+                      </div>
+                    </div>
+                    <ArrowRight size={18} color="#b45309" />
+                    <div style={{ textAlign: 'right' }}>
+                      <div style={{ fontWeight: 800, fontSize: 12.5, color: '#1d4ed8' }}>
+                        {nextUnitSpec.name}
+                      </div>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: '#15803d' }}>
+                        Power: {nextUnitSpec.power} / unit
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 10,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div>
+                      <div>
+                        Cost: <strong>{nextUnitSpec.tierUpgradeCost.food}F</strong> ·{' '}
+                        <strong>{nextUnitSpec.tierUpgradeCost.wood}W</strong> ·{' '}
+                        <strong>{nextUnitSpec.tierUpgradeCost.iron}I</strong>
+                      </div>
+                      {building.level < nextUnitSpec.reqBuildingLevel && (
+                        <div style={{ color: '#b91c1c', fontWeight: 700, marginTop: 2 }}>
+                          Requires {building.name} Lv. {nextUnitSpec.reqBuildingLevel}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      className="btn btn-blue"
+                      disabled={
+                        building.level < nextUnitSpec.reqBuildingLevel ||
+                        resources.food < nextUnitSpec.tierUpgradeCost.food ||
+                        resources.wood < nextUnitSpec.tierUpgradeCost.wood ||
+                        resources.iron < nextUnitSpec.tierUpgradeCost.iron
+                      }
+                      onClick={() => onUpgradeUnitTier(troopClass)}
+                    >
+                      <Sparkles size={14} /> Promote to Tier {nextTier}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#15803d' }}>
+                  Max Tier Reached! {currentUnitSpec.name} (Power {currentUnitSpec.power}/unit)
+                </div>
+              )}
+            </div>
+
+            {/* Train Troops Section */}
+            <div className="section-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: '#fef08a' }}>
+                  TRAIN {currentUnitSpec.name.toUpperCase()}
+                </div>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: '#7dd3fc' }}>
+                  Current Garrison: {troops[troopClass]}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                {[5, 10, 25, 50].map((q) => (
+                  <button
+                    key={q}
+                    className={`btn ${trainQty === q ? 'btn-gold' : 'btn-wood'}`}
+                    style={{ flex: 1, padding: '5px 8px' }}
+                    onClick={() => setTrainQty(q)}
+                  >
+                    +{q}
+                  </button>
+                ))}
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: 11.5,
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <span>
+                  Cost:{' '}
+                  <strong style={{ color: '#fef08a' }}>
+                    {currentUnitSpec.trainCost.food * trainQty} Food
+                  </strong>{' '}
+                  ·{' '}
+                  <strong style={{ color: '#fdba74' }}>
+                    {currentUnitSpec.trainCost.wood * trainQty} Wood
+                  </strong>{' '}
+                  ·{' '}
+                  <strong style={{ color: '#cbd5e1' }}>
+                    {currentUnitSpec.trainCost.iron * trainQty} Iron
+                  </strong>
+                </span>
+                <button
+                  className="btn btn-emerald"
+                  disabled={
+                    resources.food < currentUnitSpec.trainCost.food * trainQty ||
+                    resources.wood < currentUnitSpec.trainCost.wood * trainQty ||
+                    resources.iron < currentUnitSpec.trainCost.iron * trainQty
+                  }
+                  onClick={() => onTrainTroops(troopClass, trainQty)}
+                >
+                  <Swords size={14} /> Train {trainQty}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Building Upgrade Section with Strict Proportional Prerequisites */}
+        <div className="section-box">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: '#fef08a' }}>
+              {isMax
+                ? 'MAXIMUM STRONGHOLD TIER REACHED'
+                : `UPGRADE TO LEVEL ${nextLevel}`}
+            </div>
+            {building.id === 'keep' && !isMax && (
+              <span style={{ fontSize: 10.5, color: '#7dd3fc', fontFamily: 'var(--font-mono)' }}>
+                upgrade_stronghold()
+              </span>
+            )}
+          </div>
+
+          {isUpgrading ? (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div style={{ fontSize: 12.5, color: '#fde047', fontWeight: 600 }}>
+                <Hammer size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                Builders working... {remainingSec}s remaining
+              </div>
+              {speedupCount > 0 && (
+                <button className="btn btn-gold" onClick={onUseSpeedup}>
+                  <FastForward size={14} /> Instant Finish ({speedupCount} left)
+                </button>
+              )}
+            </div>
+          ) : !isMax && cost ? (
+            <>
+              {prereqs.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
+                    REQUIRED PREREQUISITES:
+                  </div>
+                  {prereqs.map((p) => {
+                    const targetB = allBuildings[p.buildingId];
+                    const ok = targetB.level >= p.minLevel;
+                    return (
+                      <div key={p.buildingId} className={`prereq-row ${ok ? 'ok' : 'locked'}`}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          {ok ? <CheckCircle2 size={14} /> : <Lock size={14} />}
+                          {targetB.name} Lv. {p.minLevel} (Current: Lv. {targetB.level})
+                        </span>
+                        {!ok && (
+                          <button
+                            className="btn btn-wood"
+                            style={{ padding: '3px 8px', fontSize: 10.5 }}
+                            onClick={() => onSelectOtherBuilding(p.buildingId)}
+                          >
+                            Go Build
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: 12,
+                  color: 'var(--text-muted)',
+                  marginTop: 4,
+                }}
+              >
+                <div>
+                  Cost: <strong style={{ color: '#fef08a' }}>{cost.food} Food</strong> ·{' '}
+                  <strong style={{ color: '#fdba74' }}>{cost.wood} Wood</strong> ·{' '}
+                  <strong style={{ color: '#cbd5e1' }}>{cost.iron} Iron</strong>
+                  <div style={{ fontSize: 10.5, marginTop: 2 }}>
+                    Build time: {Math.round(cost.durationMs / 1000)}s · Builders: {activeBuilders}/
+                    {MAX_BUILDERS}
+                  </div>
+                </div>
+                <button
+                  className="btn btn-gold"
+                  disabled={!prereqsMet || !canAffordUpgrade || activeBuilders >= MAX_BUILDERS}
+                  onClick={() => onStartUpgrade(building.id)}
+                >
+                  <Shield size={14} /> Upgrade Lv.{nextLevel}
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,653 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Backpack,
+  CheckCircle2,
+  Copy,
+  Crown,
+  ExternalLink,
+  FastForward,
+  KeyRound,
+  Loader2,
+  LogOut,
+  ScrollText,
+  Shield,
+  Sparkles,
+  Star,
+  Swords,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  BagItem,
+  BattleLogEntry,
+  ItemRarity,
+  OfficerCard,
+  Resources,
+  WalletInfo,
+} from '../types/game';
+import {
+  EXPLORER_ACCOUNT_BASE,
+  checkFreighterInstalled,
+  getOfficerBonusPct,
+  getOfficerUpgradeCost,
+  shortenAddress,
+} from '../services/stellarGame';
+
+const RARITY_COLORS: Record<ItemRarity, { border: string; badge: string; glow: string }> = {
+  common: { border: '#94a3b8', badge: '#475569', glow: 'rgba(148,163,184,0.28)' },
+  rare: { border: '#38bdf8', badge: '#0284c7', glow: 'rgba(56,189,248,0.38)' },
+  epic: { border: '#c084fc', badge: '#7c3aed', glow: 'rgba(192,132,252,0.45)' },
+  legendary: { border: '#facc15', badge: '#d97706', glow: 'rgba(250,204,21,0.52)' },
+};
+
+/* 1. ILLUSTRATED OFFICER CARDS GALLERY */
+export const OfficersModal: React.FC<{
+  officers: OfficerCard[];
+  resources: Resources;
+  onClose: () => void;
+  onEquip: (id: string) => void;
+  onUpgrade: (id: string) => void;
+}> = ({ officers, resources, onClose, onEquip, onUpgrade }) => {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="royal-panel modal-card" style={{ maxWidth: 880 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <Users size={20} color="#fbbf24" /> Hall of Officers &amp; Command Cards
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="res-pill" style={{ borderColor: '#fde047' }}>
+              <Sparkles size={13} color="#fde047" /> {resources.valorTokens} Valor Tokens
+            </span>
+            <button className="close-btn" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        <div className="officer-gallery-grid">
+          {officers.map((card) => {
+            const upgCost = getOfficerUpgradeCost(card.level);
+            const canAfford =
+              card.level < card.maxLevel &&
+              resources.valorTokens >= upgCost.valorTokens &&
+              resources.food >= upgCost.food &&
+              resources.iron >= upgCost.iron;
+            const rarityStyle = RARITY_COLORS[card.rarity];
+
+            return (
+              <div
+                key={card.id}
+                className="hero-card-frame"
+                style={{
+                  borderColor: card.equipped ? '#38bdf8' : rarityStyle.border,
+                  boxShadow: card.equipped
+                    ? '0 0 0 2px #38bdf8, 0 14px 28px rgba(0,0,0,0.55)'
+                    : `0 12px 26px rgba(0,0,0,0.48), 0 0 18px ${rarityStyle.glow}`,
+                }}
+              >
+                {/* Illustrated Hero Portrait */}
+                <div className="hero-portrait-wrap">
+                  <img
+                    src={card.portraitUrl}
+                    alt={`${card.name} — ${card.title}`}
+                    className="hero-portrait-img"
+                  />
+                  <div className="hero-portrait-vignette" />
+                  <span
+                    className="hero-rarity-tag"
+                    style={{ background: rarityStyle.badge }}
+                  >
+                    {card.rarity}
+                  </span>
+                  {card.equipped && (
+                    <span className="hero-equipped-ribbon">ACTIVE</span>
+                  )}
+                  <div className="hero-stars">
+                    {Array.from({ length: Math.min(5, card.level) }).map((_, idx) => (
+                      <Star key={idx} size={11} fill="#facc15" color="#fef08a" />
+                    ))}
+                  </div>
+                  <div className="hero-portrait-title">
+                    <div className="hero-name">{card.name}</div>
+                    <div className="hero-role">
+                      {card.title} · Lv.{card.level}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Card Body */}
+                <div className="hero-card-body">
+                  <div className="hero-ability-pill">
+                    <strong>{card.abilityName}</strong>: +{getOfficerBonusPct(card)}%{' '}
+                    {card.specialty === 'economy' ? 'Yield & Gather' : card.specialty}
+                  </div>
+                  <p className="hero-lore">"{card.lore}"</p>
+                  <div className="hero-cost-row">
+                    Next Lv: <strong>{upgCost.valorTokens} Valor</strong> · {upgCost.food}F · {upgCost.iron}I
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 'auto' }}>
+                    <button
+                      className={`btn ${card.equipped ? 'btn-emerald' : 'btn-blue'}`}
+                      style={{ flex: 1, padding: '6px 6px', fontSize: 11 }}
+                      onClick={() => onEquip(card.id)}
+                    >
+                      {card.equipped ? (
+                        <>
+                          <CheckCircle2 size={12} /> Active
+                        </>
+                      ) : (
+                        'Equip'
+                      )}
+                    </button>
+                    <button
+                      className="btn btn-gold"
+                      style={{ flex: 1, padding: '6px 6px', fontSize: 11 }}
+                      disabled={!canAfford}
+                      onClick={() => onUpgrade(card.id)}
+                    >
+                      Level Up
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* 2. RPG-STYLE ROYAL TREASURY BAG WITH ILLUSTRATED SLOTS & ITEM INSPECTOR */
+export const BagModal: React.FC<{
+  items: BagItem[];
+  onClose: () => void;
+  onUseItem: (id: string) => void;
+}> = ({ items, onClose, onUseItem }) => {
+  const [selectedId, setSelectedId] = useState<string>(items[0]?.id || '');
+  const selectedItem = items.find((i) => i.id === selectedId) || items[0];
+  const selRarity = selectedItem ? RARITY_COLORS[selectedItem.rarity] : RARITY_COLORS.common;
+
+  // Pad grid to 9 slots for authentic RPG chest look
+  const emptySlotCount = Math.max(0, 9 - items.length);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="royal-panel modal-card" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <Backpack size={20} color="#fbbf24" /> Royal Treasury Vault &amp; Inventory
+          </div>
+          <button className="close-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="bag-layout">
+          {/* Left: Illustrated RPG Slot Grid */}
+          <div className="bag-slot-grid">
+            {items.map((item) => {
+              const rStyle = RARITY_COLORS[item.rarity];
+              const isSelected = item.id === selectedItem?.id;
+              return (
+                <button
+                  key={item.id}
+                  className={`bag-slot ${isSelected ? 'selected' : ''} ${item.quantity === 0 ? 'depleted' : ''}`}
+                  style={{
+                    borderColor: isSelected ? '#fef08a' : rStyle.border,
+                    boxShadow: isSelected
+                      ? `0 0 0 2px #fde047, 0 0 18px ${rStyle.glow}`
+                      : `inset 0 0 14px ${rStyle.glow}`,
+                  }}
+                  onClick={() => setSelectedId(item.id)}
+                >
+                  <img
+                    src={item.imageUrl}
+                    alt={item.name}
+                    className="bag-slot-img"
+                    onError={(e) => {
+                      // Fallback gracefully if relic image is still syncing
+                      (e.currentTarget as HTMLImageElement).src = '/assets/items/builder-scroll.jpg';
+                    }}
+                  />
+                  <span className="bag-slot-qty">×{item.quantity}</span>
+                  <span className="bag-slot-rarity-dot" style={{ background: rStyle.border }} />
+                </button>
+              );
+            })}
+
+            {Array.from({ length: emptySlotCount }).map((_, idx) => (
+              <div key={`empty-${idx}`} className="bag-slot empty" />
+            ))}
+          </div>
+
+          {/* Right: Detailed Item Inspector Panel */}
+          {selectedItem && (
+            <div
+              className="parchment-card bag-inspector"
+              style={{ borderColor: selRarity.border }}
+            >
+              <div className="bag-inspector-art-wrap" style={{ borderColor: selRarity.border }}>
+                <img
+                  src={selectedItem.imageUrl}
+                  alt={selectedItem.name}
+                  className="bag-inspector-art"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = '/assets/items/builder-scroll.jpg';
+                  }}
+                />
+                <span
+                  className="hero-rarity-tag"
+                  style={{ background: selRarity.badge }}
+                >
+                  {selectedItem.rarity}
+                </span>
+              </div>
+
+              <div>
+                <div style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: 16 }}>
+                  {selectedItem.name}
+                </div>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#92400e', marginTop: 2 }}>
+                  Owned in Vault: ×{selectedItem.quantity}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: 'rgba(120, 70, 20, 0.1)',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: '#1e3a8a',
+                }}
+              >
+                {selectedItem.description}
+              </div>
+
+              <p style={{ fontSize: 11.5, fontStyle: 'italic', opacity: 0.82, lineHeight: 1.45 }}>
+                "{selectedItem.flavorText}"
+              </p>
+
+              <button
+                className={`btn ${selectedItem.kind === 'speedup' ? 'btn-blue' : 'btn-gold'}`}
+                style={{ width: '100%', marginTop: 'auto', padding: '9px 12px' }}
+                disabled={selectedItem.quantity <= 0}
+                onClick={() => onUseItem(selectedItem.id)}
+              >
+                {selectedItem.kind === 'speedup' ? (
+                  <>
+                    <FastForward size={14} /> Activate Builder Speedup
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={14} /> Open / Consume Item
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* 3. HONEST, TRANSPARENT STELLAR WALLET CONNECTION MODAL */
+export const WalletConnectModal: React.FC<{
+  wallet: WalletInfo;
+  friendbotBusy: boolean;
+  onClose: () => void;
+  onConnectFreighter: () => Promise<void>;
+  onCreateBurnerAndFund: () => Promise<void>;
+  onFundExisting: () => Promise<void>;
+  onDisconnect: () => void;
+}> = ({
+  wallet,
+  friendbotBusy,
+  onClose,
+  onConnectFreighter,
+  onCreateBurnerAndFund,
+  onFundExisting,
+  onDisconnect,
+}) => {
+  const [freighterDetected, setFreighterDetected] = useState<boolean | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    void checkFreighterInstalled().then(setFreighterDetected);
+  }, []);
+
+  const handleCopy = () => {
+    if (!wallet.publicKey) return;
+    void navigator.clipboard.writeText(wallet.publicKey);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="royal-panel modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <Wallet size={20} color="#fbbf24" /> Stellar Testnet Wallet
+          </div>
+          <button className="close-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        {wallet.connected && wallet.publicKey ? (
+          <div className="section-box" style={{ gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 800,
+                  padding: '3px 9px',
+                  borderRadius: 99,
+                  background: wallet.mode === 'freighter' ? '#0284c7' : '#d97706',
+                  color: '#fff',
+                }}
+              >
+                {wallet.mode === 'freighter'
+                  ? 'CONNECTED: FREIGHTER EXTENSION'
+                  : 'CONNECTED: BUILT-IN TESTNET DEMO KEYPAIR'}
+              </span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 700, color: '#7dd3fc' }}>
+                {wallet.xlmBalance.toFixed(2)} XLM
+              </span>
+            </div>
+
+            <div
+              style={{
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: 'rgba(0,0,0,0.35)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: 11,
+                wordBreak: 'break-all',
+                color: '#fef3c7',
+              }}
+            >
+              {wallet.publicKey}
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-wood" onClick={handleCopy}>
+                <Copy size={13} /> {copied ? 'Copied!' : 'Copy Address'}
+              </button>
+              <a
+                href={`${EXPLORER_ACCOUNT_BASE}${wallet.publicKey}`}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-blue"
+                style={{ textDecoration: 'none' }}
+              >
+                Stellar Expert <ExternalLink size={13} />
+              </a>
+              <button
+                className="btn btn-gold"
+                disabled={friendbotBusy}
+                onClick={() => void onFundExisting()}
+              >
+                {friendbotBusy ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                Fund 10k Testnet XLM
+              </button>
+              <button className="btn btn-crimson" onClick={onDisconnect}>
+                <LogOut size={13} /> Disconnect
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <p style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              You are currently in <strong style={{ color: '#fde047' }}>Local Sandbox Mode</strong>{' '}
+              (playable without a wallet). Choose how you want to connect to{' '}
+              <strong>Stellar Testnet</strong>:
+            </p>
+
+            {/* Option 1: Real Freighter Extension */}
+            <div className="section-box" style={{ gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Wallet size={17} color="#38bdf8" /> Freighter Browser Extension
+                </div>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    padding: '2px 8px',
+                    borderRadius: 99,
+                    background:
+                      freighterDetected === true
+                        ? 'rgba(34,197,94,0.22)'
+                        : 'rgba(245,158,11,0.22)',
+                    color: freighterDetected === true ? '#4ade80' : '#fde047',
+                  }}
+                >
+                  {freighterDetected === null
+                    ? 'Checking...'
+                    : freighterDetected
+                      ? 'Extension Detected'
+                      : 'Not Installed'}
+                </span>
+              </div>
+              <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                Connect your own Stellar Testnet account via the official Freighter wallet extension.
+              </p>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  className="btn btn-blue"
+                  disabled={!freighterDetected}
+                  onClick={() => void onConnectFreighter()}
+                >
+                  Connect Freighter
+                </button>
+                {!freighterDetected && (
+                  <a
+                    href="https://www.freighter.app/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-wood"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    Install Freighter <ExternalLink size={12} />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {/* Option 2: Built-In Testnet Demo Keypair (Explicitly Labeled!) */}
+            <div
+              className="section-box"
+              style={{ borderColor: 'rgba(250, 204, 21, 0.5)', gap: 8 }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ fontWeight: 700, fontSize: 14, color: '#fef08a', display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <KeyRound size={17} color="#fbbf24" /> Built-In Testnet Burner Wallet
+                </div>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    padding: '2px 8px',
+                    borderRadius: 99,
+                    background: 'rgba(250,204,21,0.2)',
+                    color: '#fde047',
+                  }}
+                >
+                  NO EXTENSION NEEDED
+                </span>
+              </div>
+              <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                Creates a real Ed25519 Stellar Testnet keypair stored locally in your browser and
+                requests <strong>10,000 free Testnet XLM</strong> from Stellar Friendbot so you can
+                submit real verifiable transactions immediately.
+              </p>
+              <button
+                className="btn btn-gold"
+                disabled={friendbotBusy}
+                onClick={() => void onCreateBurnerAndFund()}
+              >
+                {friendbotBusy ? (
+                  <>
+                    <Loader2 size={14} className="spin" /> Creating &amp; Funding via Friendbot...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={14} /> Create Testnet Keypair &amp; Fund 10,000 XLM
+                  </>
+                )}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* 4. BATTLE LOG / STELLAR ON-CHAIN FEED MODAL */
+export const BattleLogModal: React.FC<{
+  logs: BattleLogEntry[];
+  onClose: () => void;
+}> = ({ logs, onClose }) => {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="royal-panel modal-card" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <ScrollText size={20} color="#fbbf24" /> Stellar On-Chain Battle &amp; Event Log
+          </div>
+          <button className="close-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        {logs.length === 0 ? (
+          <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+            No actions logged yet. Claim a hex tile, upgrade your Master Keep, raid an NPC fort, or
+            connect your Stellar Testnet wallet to verify live Stellar Expert transactions.
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {logs.map((entry) => (
+              <div key={entry.id} className="section-box" style={{ gap: 5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 800,
+                        padding: '2px 7px',
+                        borderRadius: 5,
+                        background:
+                          entry.action === 'ATTACK' || entry.action === 'RAID'
+                            ? 'rgba(239, 68, 68, 0.25)'
+                            : 'rgba(14, 165, 233, 0.25)',
+                        color: '#fef08a',
+                      }}
+                    >
+                      {entry.action}
+                    </span>
+                    <span style={{ fontSize: 12.5, fontWeight: 700 }}>{entry.title}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontFamily: 'var(--font-mono)',
+                        color: entry.onChainMode === 'local' ? '#fbbf24' : '#4ade80',
+                      }}
+                    >
+                      {entry.onChainMode === 'local'
+                        ? 'SANDBOX'
+                        : entry.onChainMode.toUpperCase()}{' '}
+                      · L#{entry.ledger}
+                    </span>
+                    <a
+                      href={entry.explorerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="tx-link"
+                    >
+                      {shortenAddress(entry.txHash, 5)} <ExternalLink size={11} />
+                    </a>
+                  </div>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{entry.summary}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* 5. COMMAND BRIEFING INTRO OVERLAY */
+export const CommandBriefingModal: React.FC<{
+  onEnter: () => void;
+  onOpenWallet: () => void;
+}> = ({ onEnter, onOpenWallet }) => {
+  return (
+    <div className="modal-backdrop">
+      <div className="royal-panel modal-card" style={{ maxWidth: 640 }}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <Crown size={22} color="#fde047" /> COMMAND BRIEFING — CROWNWARD
+          </div>
+        </div>
+
+        <p style={{ fontSize: 13, color: '#fef9ef', lineHeight: 1.55 }}>
+          Welcome, Commander. Lead your citadel across a sunlit <strong>10×10 Hexagonal Archipelago (100 Territories)</strong>{' '}
+          powered by <strong>Stellar &amp; Soroban</strong>. Build a living 13-building stronghold,
+          promote painted Officer Cards, and conquer territories using Rock-Paper-Scissors tactics.
+        </p>
+
+        <div className="briefing-grid">
+          <div className="section-box">
+            <div style={{ fontSize: 12, fontWeight: 800, color: '#fde047', display: 'flex', gap: 6, alignItems: 'center' }}>
+              <Shield size={15} /> TWO-LAYER 3D REALM
+            </div>
+            <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.48 }}>
+              Toggle smoothly between the <strong>Macro Hex Map</strong> (100 interactive territories: claim frontiers, raid NPC warlords,
+              besiege rival keeps) and your <strong>Micro Stronghold</strong> (13 visually-evolving 3D buildings,
+              Arcane Portals, Windmills, Siege Foundry, and floating Collect bubbles).
+            </p>
+          </div>
+
+          <div className="section-box">
+            <div style={{ fontSize: 12, fontWeight: 800, color: '#7dd3fc', display: 'flex', gap: 6, alignItems: 'center' }}>
+              <Swords size={15} /> RPS COMBAT &amp; OFFICERS
+            </div>
+            <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.48 }}>
+              Scout targets first! <strong>Infantry &gt; Cavalry</strong>,{' '}
+              <strong>Cavalry &gt; Archers</strong>, and <strong>Archers &gt; Infantry</strong> (+25%
+              counter bonus). Level up your 4 illustrated Officer Cards to multiply power and yield.
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+          <button
+            className="btn btn-blue"
+            onClick={() => {
+              onEnter();
+              onOpenWallet();
+            }}
+          >
+            <Wallet size={15} /> Connect Stellar Wallet
+          </button>
+          <button className="btn btn-gold" onClick={onEnter}>
+            Enter the Realm (Sandbox Ready)
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
