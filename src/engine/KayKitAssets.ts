@@ -185,14 +185,93 @@ const CHAR_KEYS: AssetKey[] = [
   'char_mage',
 ];
 
-const COMPACT_CHAR_KEYS: AssetKey[] = ['char_knight', 'char_rogue_hooded'];
+const COMPACT_CHAR_KEYS: AssetKey[] = ['char_knight'];
+
+// Small decorative props & terrain tiles that shouldn't burn shadow-map draw calls on every frame
+const NO_SHADOW_KEYS = new Set<AssetKey>([
+  'hex_grass',
+  'hex_water',
+  'trees_A_large',
+  'trees_A_medium',
+  'trees_B_large',
+  'trees_B_medium',
+  'tree_single_A',
+  'tree_single_B',
+  'rock_A',
+  'rock_B',
+  'rock_C',
+  'cloud_big',
+  'cloud_small',
+  'waterlily_A',
+  'waterplant_A',
+  'barrel',
+  'crate_big',
+  'crate_open',
+  'flag_blue',
+  'flag_red',
+  'flag_yellow',
+  'flag_green',
+  'resource_lumber',
+  'resource_stone',
+  'target',
+  'tent',
+  'weaponrack',
+  'wheelbarrow',
+  'bucket_arrows',
+  'grain',
+  'fence_wood',
+  'fence_stone',
+]);
 
 export class KayKitAssetLibrary {
   private loader = new GLTFLoader();
   private cache = new Map<AssetKey, CachedModel>();
   private loadingPromise: Promise<void> | null = null;
+  private sharedHexAtlasMat: THREE.MeshStandardMaterial | null = null;
   public ready = false;
   public charactersReady = false;
+
+  /**
+   * Loads the single shared KayKit color atlas ONCE (512px on mobile = 1.3 MB VRAM, 1024px on desktop = 5.3 MB)
+   * instead of uploading 69 duplicate 5.32 MB copies (~367 MB VRAM) that crash iOS Safari JetSam!
+   */
+  private async getSharedHexAtlasMaterial(compactMobile: boolean): Promise<THREE.MeshStandardMaterial> {
+    if (this.sharedHexAtlasMat) return this.sharedHexAtlasMat;
+    const atlasUrl = `${HEX_BASE}/buildings/blue/hexagons_medieval.png`;
+    const tex = await new Promise<THREE.Texture>((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (compactMobile && (img.width > 512 || img.height > 512)) {
+          const c = document.createElement('canvas');
+          c.width = 512;
+          c.height = 512;
+          const ctx = c.getContext('2d')!;
+          ctx.drawImage(img, 0, 0, 512, 512);
+          const ct = new THREE.CanvasTexture(c);
+          ct.flipY = false;
+          ct.colorSpace = THREE.SRGBColorSpace;
+          ct.needsUpdate = true;
+          resolve(ct);
+        } else {
+          const t = new THREE.Texture(img);
+          t.flipY = false;
+          t.colorSpace = THREE.SRGBColorSpace;
+          t.needsUpdate = true;
+          resolve(t);
+        }
+      };
+      img.onerror = reject;
+      img.src = atlasUrl;
+    });
+
+    this.sharedHexAtlasMat = new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.68,
+      metalness: 0.1,
+    });
+    return this.sharedHexAtlasMat;
+  }
 
   public async preloadAll(opts?: {
     compactMobile?: boolean;
@@ -202,21 +281,41 @@ export class KayKitAssetLibrary {
     if (this.ready && this.charactersReady) return;
     if (this.loadingPromise) return this.loadingPromise;
 
+    const compactMobile = Boolean(opts?.compactMobile);
     const allKeys = Object.keys(ASSET_URLS) as AssetKey[];
     const charSet = new Set<AssetKey>(CHAR_KEYS);
     const coreKeys = allKeys.filter((k) => !charSet.has(k));
-    const charKeys = opts?.compactMobile ? COMPACT_CHAR_KEYS : CHAR_KEYS;
-    const CONCURRENCY = opts?.compactMobile ? 4 : 6;
+    const charKeys = compactMobile ? COMPACT_CHAR_KEYS : CHAR_KEYS;
+    const CONCURRENCY = compactMobile ? 4 : 6;
 
-    const loadOne = async (key: AssetKey) => {
+    const loadOne = async (key: AssetKey, hexMat: THREE.MeshStandardMaterial | null) => {
       if (this.cache.has(key)) return;
       try {
         const gltf = await this.loader.loadAsync(ASSET_URLS[key]);
+        const isChar = charSet.has(key);
+        const allowCastShadow = !NO_SHADOW_KEYS.has(key);
+
         gltf.scene.traverse((obj) => {
           const mesh = obj as THREE.Mesh;
-          if (mesh.isMesh) {
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
+          if (!mesh.isMesh) return;
+          mesh.castShadow = allowCastShadow;
+          mesh.receiveShadow = true;
+
+          // Replace all 69 duplicate KayKit hex textures/materials with ONE shared GPU material & dispose duplicates!
+          if (!isChar && hexMat) {
+            const oldMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const om of oldMats) {
+              if (!om || om === hexMat) continue;
+              const std = om as THREE.MeshStandardMaterial;
+              std.map?.dispose();
+              std.normalMap?.dispose();
+              std.roughnessMap?.dispose();
+              std.metalnessMap?.dispose();
+              std.emissiveMap?.dispose();
+              om.dispose();
+            }
+            mesh.material = hexMat;
+          } else {
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             for (const m of mats) {
               const std = m as THREE.MeshStandardMaterial;
@@ -227,6 +326,25 @@ export class KayKitAssetLibrary {
             }
           }
         });
+
+        // Prune ~70 unused skeletal animation clips from .glb characters to save tens of MB of JS heap!
+        if (isChar && gltf.animations && gltf.animations.length > 3) {
+          const wantedHints = ['walking_a', 'walk', '1h_melee_idle', 'idle_combat', 'idle'];
+          const kept: THREE.AnimationClip[] = [];
+          const seen = new Set<string>();
+          for (const hint of wantedHints) {
+            const clip = gltf.animations.find((c) => c.name.toLowerCase().includes(hint));
+            if (clip && !seen.has(clip.name)) {
+              seen.add(clip.name);
+              kept.push(clip);
+            }
+            if (kept.length >= (compactMobile ? 2 : 3)) break;
+          }
+          if (kept.length > 0) {
+            gltf.animations = kept;
+          }
+        }
+
         gltf.scene.updateMatrixWorld(true);
         const box = new THREE.Box3().setFromObject(gltf.scene);
         const size = new THREE.Vector3();
@@ -241,12 +359,12 @@ export class KayKitAssetLibrary {
       }
     };
 
-    const runPool = async (batch: AssetKey[]) => {
+    const runPool = async (batch: AssetKey[], hexMat: THREE.MeshStandardMaterial | null) => {
       let cursor = 0;
       const worker = async () => {
         while (cursor < batch.length) {
           const idx = cursor++;
-          await loadOne(batch[idx]);
+          await loadOne(batch[idx], hexMat);
         }
       };
       await Promise.all(
@@ -255,13 +373,20 @@ export class KayKitAssetLibrary {
     };
 
     this.loadingPromise = (async () => {
-      // Stage 1: Fast lightweight .gltf architecture/tiles/nature (~2.5 MB) so upgraded buildings appear immediately
-      await runPool(coreKeys);
+      let hexMat: THREE.MeshStandardMaterial | null = null;
+      try {
+        hexMat = await this.getSharedHexAtlasMaterial(compactMobile);
+      } catch {
+        // fallback to per-gltf material if atlas fails
+      }
+
+      // Stage 1: Fast lightweight .gltf architecture/tiles/nature sharing ONE GPU texture (1.3–5.3 MB VRAM total!)
+      await runPool(coreKeys, hexMat);
       this.ready = true;
       opts?.onCoreReady?.();
 
-      // Stage 2: Rigged .glb characters (2 rigs on mobile to stay well within iOS/Android VRAM, all 5 on desktop)
-      await runPool(charKeys);
+      // Stage 2: Pruned rigged .glb characters (1 compact rig on mobile, 5 pruned rigs on desktop)
+      await runPool(charKeys, null);
       this.charactersReady = true;
       opts?.onCharsReady?.();
     })();
@@ -343,10 +468,11 @@ export class KayKitAssetLibrary {
       timeOffset?: number;
     }
   ): { group: THREE.Group; mixer: THREE.AnimationMixer | null } | null {
-    // Gracefully alias compact mobile character requests to loaded core rigs
-    const fallbackKey: AssetKey =
-      key === 'char_barbarian' || key === 'char_mage' ? 'char_knight' : 'char_rogue_hooded';
-    const entry = this.cache.get(key) ?? this.cache.get(fallbackKey);
+    // Gracefully alias compact mobile character requests to loaded core rig (`char_knight`)
+    const entry =
+      this.cache.get(key) ??
+      this.cache.get('char_knight') ??
+      this.cache.get('char_rogue_hooded');
     if (!entry) return null;
 
     const wrapper = new THREE.Group();

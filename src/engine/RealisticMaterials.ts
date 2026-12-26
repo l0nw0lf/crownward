@@ -227,9 +227,44 @@ function createRealisticWaterShader(): {
   return { material, uniforms };
 }
 
-export function createRealisticMaterials(renderer: THREE.WebGLRenderer): RealisticMaterialLib {
-  const loader = new THREE.TextureLoader();
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+export function createRealisticMaterials(
+  renderer: THREE.WebGLRenderer,
+  compactMobile = false
+): RealisticMaterialLib {
+  const maxAniso = compactMobile ? 2 : Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  const sourceCache = new Map<
+    string,
+    Promise<{ img: HTMLImageElement | HTMLCanvasElement; normal: THREE.CanvasTexture | null }>
+  >();
+
+  const getCachedSource = (url: string, normalStrength: number) => {
+    const existing = sourceCache.get(url);
+    if (existing) return existing;
+    const promise = new Promise<{
+      img: HTMLImageElement | HTMLCanvasElement;
+      normal: THREE.CanvasTexture | null;
+    }>((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        // Downscale 1024px PBR textures to 512px on mobile to cut texture VRAM by 75%
+        let finalImg: HTMLImageElement | HTMLCanvasElement = img;
+        if (compactMobile && (img.width > 512 || img.height > 512)) {
+          const c = document.createElement('canvas');
+          c.width = 512;
+          c.height = 512;
+          c.getContext('2d')!.drawImage(img, 0, 0, 512, 512);
+          finalImg = c;
+        }
+        const normal = compactMobile ? null : buildSobelNormalMap(img, normalStrength);
+        resolve({ img: finalImg, normal });
+      };
+      img.onerror = reject;
+      img.src = url;
+    });
+    sourceCache.set(url, promise);
+    return promise;
+  };
 
   const loadPbrPair = (
     url: string,
@@ -238,22 +273,30 @@ export function createRealisticMaterials(renderer: THREE.WebGLRenderer): Realist
     mat: THREE.MeshStandardMaterial,
     normalStrength = 2.4
   ) => {
-    loader.load(url, (tex) => {
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(repeatX, repeatY);
-      tex.anisotropy = maxAniso;
-      tex.colorSpace = THREE.SRGBColorSpace;
-      mat.map = tex;
+    void getCachedSource(url, normalStrength)
+      .then(({ img, normal }) => {
+        const tex = new THREE.Texture(img);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(repeatX, repeatY);
+        tex.anisotropy = maxAniso;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.needsUpdate = true;
+        mat.map = tex;
 
-      if (tex.image) {
-        const nMap = buildSobelNormalMap(tex.image as HTMLImageElement, normalStrength);
-        nMap.repeat.set(repeatX, repeatY);
-        nMap.anisotropy = maxAniso;
-        mat.normalMap = nMap;
-        mat.normalScale.set(0.85, 0.85);
-      }
-      mat.needsUpdate = true;
-    });
+        if (normal) {
+          const nClone = normal.clone();
+          nClone.wrapS = nClone.wrapT = THREE.RepeatWrapping;
+          nClone.repeat.set(repeatX, repeatY);
+          nClone.anisotropy = maxAniso;
+          nClone.needsUpdate = true;
+          mat.normalMap = nClone;
+          mat.normalScale.set(0.85, 0.85);
+        }
+        mat.needsUpdate = true;
+      })
+      .catch(() => {
+        // Keep clean flat fallback color
+      });
   };
 
   // Core PBR Materials (start with natural earthy fallbacks and immediately upgrade to 1K PBR + Sobel Normals)

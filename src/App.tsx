@@ -91,7 +91,20 @@ interface ToastMsg {
 }
 
 export const App: React.FC = () => {
-  const [viewMode, setViewMode] = useState<ViewMode>('macro');
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    try {
+      return sessionStorage.getItem('crownward_view_mode') === 'micro' ? 'micro' : 'macro';
+    } catch {
+      return 'macro';
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('crownward_view_mode', viewMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [viewMode]);
   const [tiles, setTiles] = useState<HexTile[]>(() => createInitialHexMap());
   const [buildings, setBuildings] = useState<Record<BuildingId, BuildingState>>(() =>
     createInitialBuildings()

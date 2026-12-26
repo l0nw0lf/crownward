@@ -153,6 +153,8 @@ export class OrbitWorldEngine {
   private contextLost = false;
   private pageHidden = false;
   private isMobileGpu = false;
+  private isIOS = false;
+  private lastMobileFrameTime = 0;
   private sharedMaterials = new Set<THREE.Material>();
   private anchorProjVec = new THREE.Vector3();
   private lastAnchorSig = '';
@@ -169,7 +171,12 @@ export class OrbitWorldEngine {
     const h = Math.max(1, container.clientHeight);
     this.lastViewportW = w;
     this.lastViewportH = h;
+    this.isIOS =
+      typeof navigator !== 'undefined' &&
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
     this.isMobileGpu =
+      this.isIOS ||
       w < 768 ||
       (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && w < 1024);
 
@@ -185,10 +192,12 @@ export class OrbitWorldEngine {
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isMobileGpu,
-      powerPreference: this.isMobileGpu ? 'default' : 'high-performance',
+      powerPreference: this.isMobileGpu ? 'low-power' : 'high-performance',
     });
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileGpu ? 1.25 : 1.5));
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, this.isIOS ? 1 : this.isMobileGpu ? 1.25 : 1.5)
+    );
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -197,11 +206,13 @@ export class OrbitWorldEngine {
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    // Real sunlit Image-Based Lighting (IBL) for metallic armor, slate tiles, and stone bounce
-    this.scene.environment = createSunlitIBL(this.renderer);
-    this.scene.environmentIntensity = 0.72;
+    // Real sunlit Image-Based Lighting (IBL) on Desktop; skip heavy float PMREM cubemap on mobile WebKit to save VRAM
+    if (!this.isMobileGpu) {
+      this.scene.environment = createSunlitIBL(this.renderer);
+      this.scene.environmentIntensity = 0.72;
+    }
 
-    this.mats = createRealisticMaterials(this.renderer);
+    this.mats = createRealisticMaterials(this.renderer, this.isMobileGpu);
     for (const val of Object.values(this.mats)) {
       if (val instanceof THREE.Material) this.sharedMaterials.add(val);
     }
@@ -4401,7 +4412,9 @@ export class OrbitWorldEngine {
     if (this.disposed) return;
     this.contextLost = false;
     try {
-      this.scene.environment = createSunlitIBL(this.renderer);
+      if (!this.isMobileGpu) {
+        this.scene.environment = createSunlitIBL(this.renderer);
+      }
       this.lastMacroSig = '';
       this.lastMicroSig = '';
       if (this.viewMode === 'macro' && this.latestMacroArgs) {
@@ -4533,7 +4546,9 @@ export class OrbitWorldEngine {
     this.lastViewportH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileGpu ? 1.25 : 1.5));
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, this.isIOS ? 1 : this.isMobileGpu ? 1.25 : 1.5)
+    );
     this.renderer.setSize(w, h);
     const cam = this.getDefaultCameraVectors(this.viewMode, w);
     this.controls.maxDistance = cam.maxDist;
@@ -4583,6 +4598,13 @@ export class OrbitWorldEngine {
     }
     this.animId = requestAnimationFrame(this.animate);
     if (this.renderer.getContext().isContextLost()) return;
+
+    // Cap mobile WebGL to smooth 30 FPS to prevent iOS Safari thermal throttling & JetSam kills
+    if (this.isMobileGpu) {
+      const nowPerf = performance.now();
+      if (nowPerf - this.lastMobileFrameTime < 32) return;
+      this.lastMobileFrameTime = nowPerf;
+    }
 
     const dt = Math.min(0.05, this.clock.getDelta());
     const t = this.clock.elapsedTime;
