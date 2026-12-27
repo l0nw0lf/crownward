@@ -14,18 +14,25 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ActiveBuffs,
   BuildingId,
   BuildingState,
+  OfficerCard,
   Resources,
+  TacticalCard,
   TroopClass,
   TroopCounts,
   UnitTiers,
+  WallDefenseAssignment,
 } from '../types/game';
 import {
   MAX_BUILDERS,
   UNIT_TIER_INFO,
+  calculateWallDefenseBonusPct,
   getBuildingPrerequisites,
   getBuildingUpgradeCost,
+  getOfficerBonusPct,
+  getStrongholdTierMeta,
 } from '../services/stellarGame';
 
 interface BuildingModalProps {
@@ -34,6 +41,10 @@ interface BuildingModalProps {
   resources: Resources;
   troops: TroopCounts;
   unitTiers: UnitTiers;
+  officers: OfficerCard[];
+  tacticalCards: TacticalCard[];
+  wallDefense: WallDefenseAssignment;
+  activeBuffs: ActiveBuffs;
   activeBuilders: number;
   builderDiscountPct: number;
   speedupCount: number;
@@ -46,6 +57,9 @@ interface BuildingModalProps {
   onUpgradeUnitTier: (cls: TroopClass) => void;
   onCollectBuilding: (id: BuildingId) => void;
   onOpenOfficers: () => void;
+  onAssignWallOfficer: (officerId: string | null) => void;
+  onAssignWallCard: (cardId: string | null) => void;
+  onSimulateDefenseTest?: () => void;
 }
 
 export const BuildingModal: React.FC<BuildingModalProps> = ({
@@ -54,6 +68,10 @@ export const BuildingModal: React.FC<BuildingModalProps> = ({
   resources,
   troops,
   unitTiers,
+  officers,
+  tacticalCards,
+  wallDefense,
+  activeBuffs,
   activeBuilders,
   builderDiscountPct,
   speedupCount,
@@ -66,6 +84,9 @@ export const BuildingModal: React.FC<BuildingModalProps> = ({
   onUpgradeUnitTier,
   onCollectBuilding,
   onOpenOfficers,
+  onAssignWallOfficer,
+  onAssignWallCard,
+  onSimulateDefenseTest,
 }) => {
   const [trainQty, setTrainQty] = useState<number>(10);
 
@@ -73,6 +94,20 @@ export const BuildingModal: React.FC<BuildingModalProps> = ({
   const nextLevel = building.level + 1;
   const prereqs = isMax ? [] : getBuildingPrerequisites(building.id, nextLevel);
   const cost = isMax ? null : getBuildingUpgradeCost(building.id, nextLevel, builderDiscountPct);
+  const keepTierMeta = building.id === 'keep' ? getStrongholdTierMeta(building.level) : null;
+  const nextKeepTierMeta =
+    building.id === 'keep' && !isMax ? getStrongholdTierMeta(nextLevel) : null;
+  const wallDefStats =
+    building.id === 'wall'
+      ? calculateWallDefenseBonusPct({
+          wallLevel: building.level,
+          wallDefense,
+          officers,
+          tacticalCards,
+          activeBuffs,
+          nowMs,
+        })
+      : null;
 
   const prereqsMet = prereqs.every(
     (p) => allBuildings[p.buildingId].level >= p.minLevel
@@ -138,7 +173,139 @@ export const BuildingModal: React.FC<BuildingModalProps> = ({
               (Active Bonus: +{building.level * 8}% Territory Yield)
             </span>
           )}
+          {keepTierMeta && (
+            <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span
+                style={{
+                  background: 'rgba(14, 165, 233, 0.22)',
+                  border: '1px solid rgba(56, 189, 248, 0.5)',
+                  borderRadius: 99,
+                  padding: '2px 8px',
+                  fontSize: 10.5,
+                  fontWeight: 800,
+                  color: '#7dd3fc',
+                }}
+              >
+                CLASS: {keepTierMeta.label.toUpperCase()} ({keepTierMeta.yieldMultiplier}× Yield)
+              </span>
+              {nextKeepTierMeta && (
+                <span style={{ fontSize: 11, color: '#cbd5e1' }}>
+                  Next: <strong style={{ color: '#fde047' }}>{nextKeepTierMeta.label}</strong> (
+                  {nextKeepTierMeta.costMultiplier}× scale)
+                </span>
+              )}
+            </div>
+          )}
         </div>
+
+        {/* Wall Defense Garrison Slots (Fortress Walls Only) */}
+        {building.id === 'wall' && wallDefStats && (
+          <div className="section-box" style={{ gap: 10, borderColor: 'rgba(56, 189, 248, 0.45)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: '#7dd3fc', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Shield size={15} color="#38bdf8" /> WALL DEFENSE SLOTS
+              </div>
+              <span
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 11.5,
+                  fontWeight: 800,
+                  color: '#4ade80',
+                  background: 'rgba(34, 197, 94, 0.16)',
+                  border: '1px solid rgba(74, 222, 128, 0.4)',
+                  borderRadius: 99,
+                  padding: '2px 9px',
+                }}
+              >
+                TOTAL WALL DEF: +{wallDefStats.totalPct}%
+              </span>
+            </div>
+
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <span>Walls: +{wallDefStats.wallBasePct}%</span>
+              <span>Officer: +{wallDefStats.officerPct}%</span>
+              <span>Card: +{wallDefStats.cardPct}%</span>
+              {wallDefStats.boostPct > 0 && (
+                <span style={{ color: '#7dd3fc', fontWeight: 700 }}>
+                  Defense Boost: +{wallDefStats.boostPct}%
+                </span>
+              )}
+            </div>
+
+            {/* Slot 1: Wall Garrison Officer */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: '#fef08a' }}>
+                SLOT 1 · WALL COMMANDER (OFFICER)
+              </label>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {officers.map((off) => {
+                  const active = wallDefense.officerId === off.id;
+                  const wallContribution = Math.round(getOfficerBonusPct(off) * 0.65);
+                  return (
+                    <button
+                      key={off.id}
+                      type="button"
+                      className={`btn ${active ? 'btn-blue' : 'btn-wood'}`}
+                      style={{ padding: '5px 8px', fontSize: 11 }}
+                      onClick={() => onAssignWallOfficer(active ? null : off.id)}
+                    >
+                      {off.name} (+{wallContribution}%)
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Slot 2: Tactical Defense Card */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: '#fef08a' }}>
+                SLOT 2 · TACTICAL FORTIFICATION CARD
+              </label>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {tacticalCards
+                  .filter((c) => c.defenseBonusPct > 0)
+                  .map((card) => {
+                    const active = wallDefense.cardId === card.id;
+                    return (
+                      <button
+                        key={card.id}
+                        type="button"
+                        className={`btn ${active ? 'btn-gold' : 'btn-wood'}`}
+                        style={{ padding: '5px 9px', fontSize: 11, opacity: card.unlocked ? 1 : 0.6 }}
+                        disabled={!card.unlocked}
+                        onClick={() => onAssignWallCard(active ? null : card.id)}
+                        title={card.unlocked ? card.description : `Unlock: ${card.milestoneLabel}`}
+                      >
+                        {!card.unlocked && <Lock size={11} />}
+                        {card.name} (+{card.defenseBonusPct}% DEF)
+                      </button>
+                    );
+                  })}
+              </div>
+              {tacticalCards.some((c) => c.defenseBonusPct > 0 && !c.unlocked) && (
+                <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                  Locked defense cards unlock automatically via Walls Lv.2 &amp; Master Keep Lv.3 milestones.
+                </div>
+              )}
+            </div>
+
+            {onSimulateDefenseTest && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingTop: 4, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Test your Wall Slots &amp; Peace Shield against an incoming rival siege (includes Province Relocation if breached):
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-crimson"
+                  style={{ padding: '5px 10px', fontSize: 11, flexShrink: 0 }}
+                  onClick={onSimulateDefenseTest}
+                >
+                  <Swords size={12} /> Test Siege
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Economy Building Quick Collect */}
         {building.produces && (

@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   Backpack,
   CheckCircle2,
+  Clock,
   Copy,
   Crown,
   ExternalLink,
   FastForward,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   ScrollText,
   Shield,
@@ -19,14 +21,18 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ActiveBuffs,
   BagItem,
   BattleLogEntry,
+  BoostId,
   ItemRarity,
   OfficerCard,
   Resources,
+  TacticalCard,
   WalletInfo,
 } from '../types/game';
 import {
+  ARMORY_BOOST_CATALOG,
   EXPLORER_ACCOUNT_BASE,
   checkFreighterInstalled,
   getOfficerBonusPct,
@@ -41,14 +47,26 @@ const RARITY_COLORS: Record<ItemRarity, { border: string; badge: string; glow: s
   legendary: { border: '#facc15', badge: '#d97706', glow: 'rgba(250,204,21,0.52)' },
 };
 
-/* 1. ILLUSTRATED OFFICER CARDS GALLERY */
+/* 1. ILLUSTRATED OFFICER CARDS + EARNABLE TACTICAL CARDS GALLERY */
 export const OfficersModal: React.FC<{
   officers: OfficerCard[];
+  tacticalCards: TacticalCard[];
   resources: Resources;
   onClose: () => void;
   onEquip: (id: string) => void;
   onUpgrade: (id: string) => void;
-}> = ({ officers, resources, onClose, onEquip, onUpgrade }) => {
+  onToggleTacticalWall: (cardId: string) => void;
+  onToggleTacticalRaid: (cardId: string) => void;
+}> = ({
+  officers,
+  tacticalCards,
+  resources,
+  onClose,
+  onEquip,
+  onUpgrade,
+  onToggleTacticalWall,
+  onToggleTacticalRaid,
+}) => {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="royal-panel modal-card" style={{ maxWidth: 880 }} onClick={(e) => e.stopPropagation()}>
@@ -155,17 +173,121 @@ export const OfficersModal: React.FC<{
             );
           })}
         </div>
+
+        {/* Earnable / Locked Tactical Relic Cards */}
+        <div className="section-box" style={{ gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <div style={{ fontSize: 13, fontWeight: 800, color: '#fef08a', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Shield size={15} color="#fbbf24" /> EARNABLE TACTICAL CARDS (MILESTONE UNLOCKS)
+            </div>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {tacticalCards.filter((c) => c.unlocked).length} / {tacticalCards.length} Unlocked
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+            {tacticalCards.map((tc) => {
+              const rStyle = RARITY_COLORS[tc.rarity];
+              return (
+                <div
+                  key={tc.id}
+                  className="parchment-card"
+                  style={{
+                    padding: 11,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                    borderColor: tc.unlocked ? rStyle.border : 'rgba(148, 163, 184, 0.45)',
+                    opacity: tc.unlocked ? 1 : 0.78,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <div style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 5 }}>
+                      {tc.unlocked ? <Sparkles size={13} color="#b45309" /> : <Lock size={13} color="#64748b" />}
+                      {tc.name}
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 800,
+                        padding: '2px 7px',
+                        borderRadius: 99,
+                        textTransform: 'uppercase',
+                        background: tc.unlocked ? rStyle.badge : '#475569',
+                        color: '#fff',
+                      }}
+                    >
+                      {tc.unlocked ? tc.rarity : 'LOCKED'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, lineHeight: 1.4 }}>{tc.description}</div>
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      color: tc.unlocked ? '#15803d' : '#b45309',
+                      background: tc.unlocked ? 'rgba(22, 163, 74, 0.12)' : 'rgba(180, 83, 9, 0.12)',
+                      padding: '4px 7px',
+                      borderRadius: 6,
+                    }}
+                  >
+                    {tc.unlocked ? `✓ Unlocked · ${tc.milestoneLabel}` : `Milestone: ${tc.milestoneLabel}`}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 'auto', paddingTop: 2 }}>
+                    {tc.defenseBonusPct > 0 && (
+                      <button
+                        type="button"
+                        className={`btn ${tc.equippedOnWall ? 'btn-emerald' : 'btn-blue'}`}
+                        style={{ flex: 1, padding: '5px 7px', fontSize: 10.5 }}
+                        disabled={!tc.unlocked}
+                        onClick={() => onToggleTacticalWall(tc.id)}
+                      >
+                        {tc.equippedOnWall ? 'Slotted on Walls' : `Slot Wall (+${tc.defenseBonusPct}%)`}
+                      </button>
+                    )}
+                    {tc.attackBonusPct > 0 && (
+                      <button
+                        type="button"
+                        className={`btn ${tc.equippedForRaid ? 'btn-emerald' : 'btn-gold'}`}
+                        style={{ flex: 1, padding: '5px 7px', fontSize: 10.5 }}
+                        disabled={!tc.unlocked}
+                        onClick={() => onToggleTacticalRaid(tc.id)}
+                      >
+                        {tc.equippedForRaid ? 'Active in Raids' : `Equip Raid (+${tc.attackBonusPct}%)`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );
 };
 
-/* 2. RPG-STYLE ROYAL TREASURY BAG WITH ILLUSTRATED SLOTS & ITEM INSPECTOR */
+function formatRemainingMs(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+  }
+  return `${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+}
+
+/* 2. RPG-STYLE ROYAL TREASURY BAG + WAR SUPPLIES / TIMED BOOSTS ARMORY */
 export const BagModal: React.FC<{
   items: BagItem[];
+  resources: Resources;
+  activeBuffs: ActiveBuffs;
+  nowMs: number;
   onClose: () => void;
   onUseItem: (id: string) => void;
-}> = ({ items, onClose, onUseItem }) => {
+  onBuyBoost: (boostId: BoostId) => void;
+}> = ({ items, resources, activeBuffs, nowMs, onClose, onUseItem, onBuyBoost }) => {
+  const [tab, setTab] = useState<'vault' | 'armory'>('vault');
   const [selectedId, setSelectedId] = useState<string>(items[0]?.id || '');
   const selectedItem = items.find((i) => i.id === selectedId) || items[0];
   const selRarity = selectedItem ? RARITY_COLORS[selectedItem.rarity] : RARITY_COLORS.common;
@@ -173,19 +295,140 @@ export const BagModal: React.FC<{
   // Pad grid to 9 slots for authentic RPG chest look
   const emptySlotCount = Math.max(0, 9 - items.length);
 
+  const getBuffRemaining = (id: BoostId): number => {
+    const until =
+      id === 'peace_shield'
+        ? activeBuffs.peaceShieldUntil
+        : id === 'attack_boost'
+          ? activeBuffs.attackBoostUntil
+          : activeBuffs.defenseBoostUntil;
+    return until && until > nowMs ? until - nowMs : 0;
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="royal-panel modal-card" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
+      <div className="royal-panel modal-card" style={{ maxWidth: 740 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">
-            <Backpack size={20} color="#fbbf24" /> Royal Treasury Vault &amp; Inventory
+            <Backpack size={20} color="#fbbf24" /> Royal Treasury Vault &amp; War Supplies
           </div>
           <button className="close-btn" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
-        <div className="bag-layout">
+        {/* Clean Tab Toggle: Inventory Vault vs. Timed War Supplies Armory */}
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            className={`btn ${tab === 'vault' ? 'btn-gold' : 'btn-wood'}`}
+            style={{ flex: 1 }}
+            onClick={() => setTab('vault')}
+          >
+            <Backpack size={14} /> Inventory Vault
+          </button>
+          <button
+            type="button"
+            className={`btn ${tab === 'armory' ? 'btn-blue' : 'btn-wood'}`}
+            style={{ flex: 1 }}
+            onClick={() => setTab('armory')}
+          >
+            <Shield size={14} /> War Supplies &amp; Timed Boosts
+          </button>
+        </div>
+
+        {tab === 'armory' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+              <span>Activate timed shields &amp; combat boosts using your Stronghold stores.</span>
+              <span style={{ fontFamily: 'var(--font-mono)', color: '#fef08a' }}>
+                {Math.floor(resources.food)}F · {Math.floor(resources.wood)}W · {Math.floor(resources.iron)}I
+              </span>
+            </div>
+            {ARMORY_BOOST_CATALOG.map((boost) => {
+              const remMs = getBuffRemaining(boost.id);
+              const isActive = remMs > 0;
+              const canAfford =
+                resources.food >= boost.cost.food &&
+                resources.wood >= boost.cost.wood &&
+                resources.iron >= boost.cost.iron;
+              return (
+                <div
+                  key={boost.id}
+                  className="section-box"
+                  style={{
+                    borderColor: isActive ? 'rgba(56, 189, 248, 0.7)' : 'rgba(217, 167, 65, 0.35)',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <div style={{ fontWeight: 800, fontSize: 14, color: '#fef08a', display: 'flex', alignItems: 'center', gap: 7 }}>
+                      {boost.id === 'peace_shield' ? (
+                        <Shield size={16} color="#38bdf8" />
+                      ) : boost.id === 'attack_boost' ? (
+                        <Swords size={16} color="#f87171" />
+                      ) : (
+                        <Crown size={16} color="#4ade80" />
+                      )}
+                      {boost.name}
+                    </div>
+                    {isActive ? (
+                      <span
+                        style={{
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 11,
+                          fontWeight: 800,
+                          padding: '3px 9px',
+                          borderRadius: 99,
+                          background: 'rgba(14, 165, 233, 0.25)',
+                          color: '#7dd3fc',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
+                      >
+                        <Clock size={12} /> ACTIVE · {formatRemainingMs(remMs)}
+                      </span>
+                    ) : (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: 99,
+                          background: 'rgba(250, 204, 21, 0.16)',
+                          color: '#fde047',
+                        }}
+                      >
+                        {boost.effectLabel}
+                      </span>
+                    )}
+                  </div>
+                  <p style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                    {boost.description}
+                  </p>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <span style={{ fontSize: 11.5, fontFamily: 'var(--font-mono)', color: '#cbd5e1' }}>
+                      Cost: <strong style={{ color: '#fef08a' }}>{boost.cost.food}F</strong> ·{' '}
+                      <strong style={{ color: '#86efac' }}>{boost.cost.wood}W</strong> ·{' '}
+                      <strong>{boost.cost.iron}I</strong>
+                    </span>
+                    <button
+                      type="button"
+                      className={`btn ${isActive ? 'btn-blue' : 'btn-gold'}`}
+                      disabled={!canAfford}
+                      onClick={() => onBuyBoost(boost.id)}
+                    >
+                      <Sparkles size={13} />{' '}
+                      {isActive ? `Extend +${boost.durationLabel}` : `Activate (${boost.durationLabel})`}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="bag-layout">
           {/* Left: Illustrated RPG Slot Grid */}
           <div className="bag-slot-grid">
             {items.map((item) => {
@@ -291,6 +534,7 @@ export const BagModal: React.FC<{
             </div>
           )}
         </div>
+        )}
       </div>
     </div>
   );

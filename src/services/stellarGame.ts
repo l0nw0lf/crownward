@@ -5,6 +5,8 @@ import {
   signTransaction as freighterSignTransaction,
 } from '@stellar/freighter-api';
 import {
+  ActiveBuffs,
+  ArmoryBoostSpec,
   BagItem,
   BattleLogEntry,
   BuildingId,
@@ -15,9 +17,12 @@ import {
   HexTile,
   OfficerCard,
   Resources,
+  StrongholdSizeClass,
+  TacticalCard,
   TroopClass,
   TroopCounts,
   UnitTiers,
+  WallDefenseAssignment,
   WalletInfo,
 } from '../types/game';
 
@@ -206,20 +211,207 @@ export function getBuildingPrerequisites(
   return [];
 }
 
+export interface StrongholdTierMeta {
+  sizeClass: StrongholdSizeClass;
+  label: string;
+  costMultiplier: number;
+  yieldMultiplier: number;
+  durationMs: number;
+  description: string;
+}
+
+/**
+ * Differentiated Stronghold Size Scaling:
+ * - Lv.1: Small Outpost (fast, low-cost frontier palisade)
+ * - Lv.2-3: Standard Keep (balanced stone curtain walls & twin towers)
+ * - Lv.4-5: Grand Citadel (high-investment concentric royal fortress)
+ */
+export function getStrongholdTierMeta(level: number): StrongholdTierMeta {
+  if (level <= 1) {
+    return {
+      sizeClass: 'small_outpost',
+      label: 'Small Outpost',
+      costMultiplier: 1.0,
+      yieldMultiplier: 1.0,
+      durationMs: 8_000,
+      description: 'Frontier timber outpost with lightweight upgrade costs.',
+    };
+  }
+  if (level <= 3) {
+    return {
+      sizeClass: 'standard_keep',
+      label: 'Standard Keep',
+      costMultiplier: level === 2 ? 1.55 : 2.05,
+      yieldMultiplier: level === 2 ? 1.45 : 1.9,
+      durationMs: level === 2 ? 13_000 : 17_000,
+      description: 'Fortified stone keep with higher masonry costs & stronger yields.',
+    };
+  }
+  return {
+    sizeClass: 'grand_citadel',
+    label: 'Grand Citadel',
+    costMultiplier: level === 4 ? 2.85 : 3.75,
+    yieldMultiplier: level === 4 ? 2.6 : 3.5,
+    durationMs: level === 4 ? 24_000 : 30_000,
+    description: 'Monumental concentric citadel commanding elite territory yields.',
+  };
+}
+
 export function getBuildingUpgradeCost(
   buildingId: BuildingId,
   targetLevel: number,
   discountPct = 0
-): { food: number; wood: number; iron: number; durationMs: number } {
+): { food: number; wood: number; iron: number; durationMs: number; tierLabel?: string } {
   const isKeep = buildingId === 'keep';
-  const mult = isKeep ? 1.55 : 1.0;
+  const tierMeta = isKeep ? getStrongholdTierMeta(targetLevel) : null;
+  const mult = isKeep ? tierMeta!.costMultiplier : 1 + (targetLevel - 1) * 0.18;
   const disc = Math.max(0.55, 1 - discountPct / 100);
   return {
-    food: Math.round(140 * targetLevel * mult * disc),
-    wood: Math.round(160 * targetLevel * mult * disc),
-    iron: Math.round(105 * targetLevel * mult * disc),
-    durationMs: isKeep ? 9000 + targetLevel * 3000 : 6000 + targetLevel * 2000,
+    food: Math.round(135 * targetLevel * mult * disc),
+    wood: Math.round(150 * targetLevel * mult * disc),
+    iron: Math.round(100 * targetLevel * mult * disc),
+    durationMs: isKeep ? tierMeta!.durationMs : 6000 + targetLevel * 2200,
+    tierLabel: tierMeta?.label,
   };
+}
+
+export const ARMORY_BOOST_CATALOG: ArmoryBoostSpec[] = [
+  {
+    id: 'peace_shield',
+    name: 'Peace Shield (2 Hours)',
+    durationMs: 2 * 60 * 60 * 1000,
+    durationLabel: '2 Hours',
+    effectLabel: 'Blocks incoming raids on Stronghold',
+    description:
+      'Projects a Stellar aegis dome over your home Stronghold for 2 hours, blocking all rival attacks while your garrisons recover.',
+    cost: { food: 350, wood: 350, iron: 250 },
+  },
+  {
+    id: 'attack_boost',
+    name: 'Warhorn Attack Boost (45 Mins)',
+    durationMs: 45 * 60 * 1000,
+    durationLabel: '45 Mins',
+    effectLabel: '+20% Attack Power',
+    description:
+      'Rallies your marching legions with +20% effective attack power across all raids and conquests for 45 minutes.',
+    cost: { food: 300, wood: 200, iron: 250 },
+  },
+  {
+    id: 'defense_boost',
+    name: 'Bastion Defense Boost (45 Mins)',
+    durationMs: 45 * 60 * 1000,
+    durationLabel: '45 Mins',
+    effectLabel: '+25% Wall & Garrison Defense',
+    description:
+      'Reinforces fortress battlements and defenders with +25% defense power against incoming assaults for 45 minutes.',
+    cost: { food: 250, wood: 300, iron: 250 },
+  },
+];
+
+export function createInitialTacticalCards(): TacticalCard[] {
+  return [
+    {
+      id: 'card_iron_bastion',
+      name: 'Iron Bastion',
+      rarity: 'epic',
+      role: 'defense',
+      attackBonusPct: 0,
+      defenseBonusPct: 18,
+      milestoneLabel: 'Upgrade Fortress Walls to Lv.2',
+      description: 'Fortifies battlements with iron-banded parapets (+18% Wall Defense when slotted).',
+      unlocked: false,
+      equippedOnWall: false,
+      equippedForRaid: false,
+    },
+    {
+      id: 'card_vanguard_surge',
+      name: 'Vanguard Surge',
+      rarity: 'epic',
+      role: 'attack',
+      attackBonusPct: 15,
+      defenseBonusPct: 0,
+      milestoneLabel: 'Claim or conquer a 2nd territory',
+      description: 'Shock-charge battle doctrine granting +15% Attack Power during raids when equipped.',
+      unlocked: false,
+      equippedOnWall: false,
+      equippedForRaid: false,
+    },
+    {
+      id: 'card_sovereign_banner',
+      name: 'Sovereign Banner',
+      rarity: 'legendary',
+      role: 'hybrid',
+      attackBonusPct: 12,
+      defenseBonusPct: 22,
+      milestoneLabel: 'Upgrade Master Keep to Lv.3 (Standard Keep)',
+      description: 'Royal standard of Crownward granting +22% Wall Defense & +12% Raid Attack.',
+      unlocked: false,
+      equippedOnWall: false,
+      equippedForRaid: false,
+    },
+  ];
+}
+
+export function createInitialActiveBuffs(): ActiveBuffs {
+  return {
+    peaceShieldUntil: null,
+    attackBoostUntil: null,
+    defenseBoostUntil: null,
+  };
+}
+
+export function createInitialWallDefense(): WallDefenseAssignment {
+  return {
+    officerId: 'off_infantry',
+    cardId: null,
+  };
+}
+
+export function calculateWallDefenseBonusPct(params: {
+  wallLevel: number;
+  wallDefense: WallDefenseAssignment;
+  officers: OfficerCard[];
+  tacticalCards: TacticalCard[];
+  activeBuffs: ActiveBuffs;
+  nowMs: number;
+}): {
+  totalPct: number;
+  wallBasePct: number;
+  officerPct: number;
+  cardPct: number;
+  boostPct: number;
+} {
+  const { wallLevel, wallDefense, officers, tacticalCards, activeBuffs, nowMs } = params;
+  const wallBasePct = wallLevel * 8;
+  const garrisonOfficer = wallDefense.officerId
+    ? officers.find((o) => o.id === wallDefense.officerId)
+    : undefined;
+  const officerPct = garrisonOfficer ? Math.round(getOfficerBonusPct(garrisonOfficer) * 0.65) : 0;
+  const slottedCard = wallDefense.cardId
+    ? tacticalCards.find((c) => c.id === wallDefense.cardId && c.unlocked)
+    : undefined;
+  const cardPct = slottedCard ? slottedCard.defenseBonusPct : 0;
+  const boostPct = activeBuffs.defenseBoostUntil && activeBuffs.defenseBoostUntil > nowMs ? 25 : 0;
+  return {
+    totalPct: wallBasePct + officerPct + cardPct + boostPct,
+    wallBasePct,
+    officerPct,
+    cardPct,
+    boostPct,
+  };
+}
+
+/**
+ * Province Relocation (No Total Wipeout):
+ * If a player loses their home stronghold, relocate them cleanly to an unclaimed border hex
+ * with a partial resource recovery package so they can rebuild and stay competitive.
+ */
+export function findRelocationBorderTile(tiles: HexTile[], excludeId: number): HexTile | null {
+  const isBorder = (t: HexTile) =>
+    t.row === 0 || t.row === WORLD_ROWS - 1 || t.col === 0 || t.col === WORLD_COLS - 1;
+  const borderEmpty = tiles.find((t) => t.id !== excludeId && t.kind === 'empty' && isBorder(t));
+  if (borderEmpty) return borderEmpty;
+  return tiles.find((t) => t.id !== excludeId && t.kind === 'empty') ?? null;
 }
 
 export function getOfficerUpgradeCost(currentLevel: number): {
@@ -1011,8 +1203,18 @@ export function calculateCombatPreview(params: {
   defenderTile: HexTile;
   officer: OfficerCard;
   foundryLevel?: number;
+  attackBoostPct?: number;
+  tacticalCardAttackPct?: number;
 }): CombatPreview {
-  const { sentTroops, playerTiers, defenderTile, officer, foundryLevel = 1 } = params;
+  const {
+    sentTroops,
+    playerTiers,
+    defenderTile,
+    officer,
+    foundryLevel = 1,
+    attackBoostPct = 0,
+    tacticalCardAttackPct = 0,
+  } = params;
   const attackerRawPower = calculateArmyPower(sentTroops, playerTiers);
 
   const defTier: 1 | 2 | 3 =
@@ -1060,7 +1262,14 @@ export function calculateCombatPreview(params: {
 
   const foundryBonusPct = foundryLevel * 6;
   const effectiveAttackerPower = Math.round(
-    attackerRawPower * (1 + (rpsModifierPct + officerBonusPct + foundryBonusPct) / 100)
+    attackerRawPower *
+      (1 +
+        (rpsModifierPct +
+          officerBonusPct +
+          foundryBonusPct +
+          attackBoostPct +
+          tacticalCardAttackPct) /
+          100)
   );
   const ratio = effectiveAttackerPower / Math.max(1, effectiveAttackerPower + defenderRawPower);
   const winChancePct = Math.round(Math.max(12, Math.min(95, ratio * 100)) * 10) / 10;
@@ -1072,6 +1281,8 @@ export function calculateCombatPreview(params: {
     rpsLabel,
     officerBonusPct,
     foundryBonusPct,
+    boostBonusPct: attackBoostPct,
+    cardBonusPct: tacticalCardAttackPct,
     effectiveAttackerPower,
     winChancePct,
   };
@@ -1445,12 +1656,17 @@ export interface ContractCallReceipt {
 export interface PersistedUserState {
   version: number;
   savedAt: number;
+  homeTileId: number;
+  claimedXlmDelta: number;
   tiles: HexTile[];
   buildings: Record<BuildingId, BuildingState>;
   resources: Resources;
   troops: TroopCounts;
   unitTiers: UnitTiers;
   officers: OfficerCard[];
+  tacticalCards: TacticalCard[];
+  wallDefense: WallDefenseAssignment;
+  activeBuffs: ActiveBuffs;
   bag: BagItem[];
   battleLog: BattleLogEntry[];
 }
@@ -1479,14 +1695,25 @@ export function loadWalletUserState(connectedAddress: string | null): PersistedU
       return null;
     }
     return {
-      version: parsed.version ?? 1,
+      version: parsed.version ?? 2,
       savedAt: parsed.savedAt ?? Date.now(),
+      homeTileId: typeof parsed.homeTileId === 'number' ? parsed.homeTileId : PLAYER_HOME_TILE_ID,
+      claimedXlmDelta:
+        typeof parsed.claimedXlmDelta === 'number' && Number.isFinite(parsed.claimedXlmDelta)
+          ? parsed.claimedXlmDelta
+          : 0,
       tiles: parsed.tiles,
       buildings: parsed.buildings,
       resources: parsed.resources,
       troops: parsed.troops,
       unitTiers: parsed.unitTiers,
       officers: parsed.officers,
+      tacticalCards:
+        Array.isArray(parsed.tacticalCards) && parsed.tacticalCards.length > 0
+          ? parsed.tacticalCards
+          : createInitialTacticalCards(),
+      wallDefense: parsed.wallDefense ?? createInitialWallDefense(),
+      activeBuffs: parsed.activeBuffs ?? createInitialActiveBuffs(),
       bag: parsed.bag,
       battleLog: Array.isArray(parsed.battleLog) ? parsed.battleLog : [],
     };
@@ -1502,7 +1729,7 @@ export function saveWalletUserState(
   if (!connectedAddress) return;
   try {
     const payload: PersistedUserState = {
-      version: 1,
+      version: 2,
       savedAt: Date.now(),
       ...state,
     };
@@ -1883,13 +2110,30 @@ export function resolveBattleOutcome(params: {
   playerTiers: UnitTiers;
   officer: OfficerCard;
   receipt: ContractCallReceipt;
+  attackStake?: number;
+  foundryLevel?: number;
+  attackBoostPct?: number;
+  tacticalCardAttackPct?: number;
 }): CombatOutcome {
-  const { tile, sentTroops, playerTiers, officer, receipt } = params;
+  const {
+    tile,
+    sentTroops,
+    playerTiers,
+    officer,
+    receipt,
+    attackStake = receipt.stakedXlm ?? 2,
+    foundryLevel = 1,
+    attackBoostPct = 0,
+    tacticalCardAttackPct = 0,
+  } = params;
   const preview = calculateCombatPreview({
     sentTroops,
     playerTiers,
     defenderTile: tile,
     officer,
+    foundryLevel,
+    attackBoostPct,
+    tacticalCardAttackPct,
   });
 
   // Deterministic outcome from win chance + txHash seed (strong advantage wins reliably)
@@ -1907,14 +2151,27 @@ export function resolveBattleOutcome(params: {
     archers: Math.min(sentTroops.archers, Math.round(sentTroops.archers * lossRate)),
   };
 
+  // Fair Combat Escrow Settlement:
+  // - Victory: Attacker keeps 100% of their locked stake + wins a fair 30% share of defender's unharvested yield/bounty
+  // - Defeat: Attacker's locked stake is split 70% to defender treasury / 30% to garrison upkeep (no total wipeout)
   const levelMult = Math.max(1, tile.strongholdLevel);
+  const defenderBountyPool = Math.max(1.2, tile.pendingXlmYield + tile.stakeXlm * 0.5);
+  const fairYieldBounty = Number((defenderBountyPool * 0.3).toFixed(2));
+  const defenderAward = Number((attackStake * 0.7).toFixed(2));
+  const garrisonUpkeep = Number((attackStake - defenderAward).toFixed(2));
+
+  const escrowSummary = victory
+    ? `Escrow Returned (${attackStake.toFixed(1)} XLM) + Fair 30% Bounty (+${fairYieldBounty.toFixed(2)} XLM)`
+    : `Escrow Forfeited (-${attackStake.toFixed(1)} XLM → ${defenderAward.toFixed(2)} XLM Defender / ${garrisonUpkeep.toFixed(2)} XLM Upkeep)`;
+  const netXlmDelta = victory ? fairYieldBounty : -attackStake;
+
   const loot = victory
     ? {
         food: 240 * levelMult,
         wood: 210 * levelMult,
         iron: 165 * levelMult,
         valorTokens: 35 + levelMult * 22,
-        xlm: Number((tile.stakeXlm * 0.45).toFixed(2)),
+        xlm: fairYieldBounty,
       }
     : {
         valorTokens: 10,
@@ -1930,6 +2187,8 @@ export function resolveBattleOutcome(params: {
     officerName: `${officer.name} (${officer.title})`,
     losses,
     loot,
+    escrowSummary,
+    netXlmDelta,
     txHash: receipt.txHash,
     explorerUrl: receipt.explorerUrl,
     ledger: receipt.ledger,

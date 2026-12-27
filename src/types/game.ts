@@ -3,6 +3,45 @@ export type ViewMode = 'macro' | 'micro';
 export type HexTileKind = 'player' | 'rival' | 'npc_fort' | 'npc_resource' | 'empty';
 export type ResourceType = 'food' | 'wood' | 'iron';
 export type TroopClass = 'infantry' | 'cavalry' | 'archers';
+export type StrongholdSizeClass = 'small_outpost' | 'standard_keep' | 'grand_citadel';
+
+export type BoostId = 'peace_shield' | 'attack_boost' | 'defense_boost';
+
+export interface ActiveBuffs {
+  peaceShieldUntil: number | null;
+  attackBoostUntil: number | null;
+  defenseBoostUntil: number | null;
+}
+
+export interface TacticalCard {
+  id: string;
+  name: string;
+  rarity: ItemRarity;
+  role: 'defense' | 'attack' | 'hybrid';
+  attackBonusPct: number;
+  defenseBonusPct: number;
+  milestoneLabel: string;
+  description: string;
+  unlocked: boolean;
+  equippedOnWall: boolean;
+  equippedForRaid: boolean;
+}
+
+export interface WallDefenseAssignment {
+  officerId: string | null;
+  cardId: string | null;
+}
+
+export interface ArmoryBoostSpec {
+  id: BoostId;
+  name: string;
+  durationMs: number;
+  durationLabel: string;
+  effectLabel: string;
+  description: string;
+  cost: { food: number; wood: number; iron: number };
+}
+
 export type ItemRarity = 'common' | 'rare' | 'epic' | 'legendary';
 
 export type BuildingId =
@@ -114,7 +153,17 @@ export interface BagItem {
 
 export interface BattleLogEntry {
   id: string;
-  action: 'CLAIM' | 'UPGRADE' | 'ATTACK' | 'RAID' | 'GATHER' | 'HARVEST' | 'OFFICER' | 'FRIENDBOT';
+  action:
+    | 'CLAIM'
+    | 'UPGRADE'
+    | 'ATTACK'
+    | 'RAID'
+    | 'GATHER'
+    | 'HARVEST'
+    | 'OFFICER'
+    | 'FRIENDBOT'
+    | 'BOOST'
+    | 'RELOCATE';
   title: string;
   summary: string;
   txHash: string;
@@ -133,6 +182,8 @@ export interface CombatPreview {
   rpsLabel: string;
   officerBonusPct: number;
   foundryBonusPct: number;
+  boostBonusPct: number;
+  cardBonusPct: number;
   effectiveAttackerPower: number;
   winChancePct: number;
 }
@@ -147,6 +198,8 @@ export interface CombatOutcome {
   officerName: string;
   losses: TroopCounts;
   loot: Partial<Resources> & { xlm?: number };
+  escrowSummary: string;
+  netXlmDelta: number;
   txHash: string;
   explorerUrl: string;
   ledger: number;

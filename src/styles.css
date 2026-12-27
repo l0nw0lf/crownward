@@ -858,6 +858,70 @@ body,
   cursor: pointer;
 }
 
+/* Active Timed Buffs & Peace Shield HUD Strip */
+.active-buffs-strip {
+  position: fixed;
+  top: calc(74px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: calc(100vw - 20px);
+  pointer-events: auto;
+}
+
+.buff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease;
+}
+
+.buff-pill:hover {
+  transform: translateY(-1px);
+}
+
+.buff-pill.shield {
+  background: rgba(12, 74, 110, 0.92);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.buff-pill.attack {
+  background: rgba(127, 29, 29, 0.92);
+  border-color: #f87171;
+  color: #fee2e2;
+}
+
+.buff-pill.defense {
+  background: rgba(20, 83, 45, 0.92);
+  border-color: #4ade80;
+  color: #dcfce7;
+}
+
+@media (max-width: 768px) {
+  .active-buffs-strip {
+    top: calc(92px + env(safe-area-inset-top, 0px));
+    gap: 4px;
+  }
+  .buff-pill {
+    padding: 3px 8px;
+    font-size: 10px;
+  }
+}
+
 /* Toast Banner */
 .toast-pill {
   position: fixed;

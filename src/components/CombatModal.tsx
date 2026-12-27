@@ -24,6 +24,9 @@ interface CombatModalProps {
   playerTroops: TroopCounts;
   playerTiers: UnitTiers;
   officers: OfficerCard[];
+  foundryLevel: number;
+  attackBoostPct: number;
+  tacticalCardAttackPct: number;
   busy: boolean;
   outcome: CombatOutcome | null;
   onClose: () => void;
@@ -41,6 +44,9 @@ export const CombatModal: React.FC<CombatModalProps> = ({
   playerTroops,
   playerTiers,
   officers,
+  foundryLevel,
+  attackBoostPct,
+  tacticalCardAttackPct,
   busy,
   outcome,
   onClose,
@@ -68,8 +74,21 @@ export const CombatModal: React.FC<CombatModalProps> = ({
         playerTiers,
         defenderTile: tile,
         officer: selectedOfficer,
+        foundryLevel,
+        attackBoostPct,
+        tacticalCardAttackPct,
       }),
-    [infantry, cavalry, archers, playerTiers, tile, selectedOfficer]
+    [
+      infantry,
+      cavalry,
+      archers,
+      playerTiers,
+      tile,
+      selectedOfficer,
+      foundryLevel,
+      attackBoostPct,
+      tacticalCardAttackPct,
+    ]
   );
 
   const applyPreset = (mode: 'all' | 'inf' | 'cav' | 'arc') => {
@@ -134,6 +153,19 @@ export const CombatModal: React.FC<CombatModalProps> = ({
                 {outcome.loot.iron || 0} Iron · +{outcome.loot.valorTokens || 0} Valor Tokens
               </div>
             )}
+            <div
+              style={{
+                fontSize: 11.5,
+                color: outcome.victory ? '#7dd3fc' : '#fde68a',
+                padding: '6px 9px',
+                borderRadius: 7,
+                background: 'rgba(15, 23, 42, 0.55)',
+                border: '1px solid rgba(125, 211, 252, 0.25)',
+                fontFamily: 'var(--font-mono)',
+              }}
+            >
+              {outcome.escrowSummary}
+            </div>
           </div>
 
           <div style={{ display: 'flex', gap: 10 }}>
@@ -376,8 +408,8 @@ export const CombatModal: React.FC<CombatModalProps> = ({
               }}
             />
             <span style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>
-              Locked in Stellar Testnet escrow on <strong style={{ color: '#fef08a' }}>attack_plot</strong>.
-              Higher stakes boost war spoils on victory.
+              Fair Escrow: Win to reclaim 100% stake + <strong style={{ color: '#4ade80' }}>30%</strong> defender yield bounty.
+              If repelled, stake splits 70/30 to defender &amp; garrison.
             </span>
           </div>
         </div>
@@ -392,12 +424,14 @@ export const CombatModal: React.FC<CombatModalProps> = ({
                 : 'rgba(217, 167, 65, 0.35)',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, flexWrap: 'wrap', gap: 6 }}>
             <span style={{ color: '#7dd3fc', fontWeight: 700 }}>
               {tile.scouted ? preview.rpsLabel : 'Scout target to confirm RPS matchup'}
             </span>
             <span style={{ color: '#fde047', fontWeight: 700 }}>
               Officer +{preview.officerBonusPct}%
+              {preview.boostBonusPct > 0 ? ` · Boost +${preview.boostBonusPct}%` : ''}
+              {preview.cardBonusPct > 0 ? ` · Card +${preview.cardBonusPct}%` : ''}
             </span>
           </div>
           <div
