@@ -296,9 +296,11 @@ export const BagModal: React.FC<{
   );
 };
 
-/* 3. HONEST, TRANSPARENT STELLAR WALLET CONNECTION MODAL */
+/* 3. MANDATORY WALLET GATE & STELLAR WALLET MANAGEMENT MODAL */
 export const WalletConnectModal: React.FC<{
   wallet: WalletInfo;
+  mandatory?: boolean;
+  restoringSession?: boolean;
   friendbotBusy: boolean;
   friendbotStatus?: string | null;
   friendbotError?: string | null;
@@ -309,6 +311,8 @@ export const WalletConnectModal: React.FC<{
   onDisconnect: () => void;
 }> = ({
   wallet,
+  mandatory = false,
+  restoringSession = false,
   friendbotBusy,
   friendbotStatus,
   friendbotError,
@@ -332,21 +336,59 @@ export const WalletConnectModal: React.FC<{
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const needsFunding = Boolean(
+    wallet.connected && wallet.publicKey && (!wallet.funded || wallet.xlmBalance <= 0)
+  );
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="royal-panel modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-backdrop"
+      style={mandatory ? { background: 'rgba(6, 11, 20, 0.84)', zIndex: 90 } : undefined}
+      onClick={mandatory ? undefined : onClose}
+    >
+      <div
+        className="royal-panel modal-card"
+        style={{
+          maxWidth: 560,
+          borderColor: mandatory ? 'rgba(250, 204, 21, 0.72)' : undefined,
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <div className="modal-title">
-            <Wallet size={20} color="#fbbf24" /> Stellar Testnet Wallet
+            {mandatory ? (
+              <>
+                <Shield size={21} color="#fbbf24" /> Connect Wallet to Enter the Realm
+              </>
+            ) : (
+              <>
+                <Wallet size={20} color="#fbbf24" /> Stellar Testnet Wallet
+              </>
+            )}
           </div>
-          <button className="close-btn" onClick={onClose}>
-            <X size={16} />
-          </button>
+          {!mandatory && (
+            <button className="close-btn" onClick={onClose}>
+              <X size={16} />
+            </button>
+          )}
         </div>
 
-        {wallet.connected && wallet.publicKey ? (
+        {restoringSession ? (
+          <div
+            className="section-box"
+            style={{ alignItems: 'center', textAlign: 'center', padding: '24px 16px', gap: 10 }}
+          >
+            <Loader2 size={26} color="#fbbf24" className="spin" />
+            <div style={{ fontWeight: 700, fontSize: 14, color: '#fef08a' }}>
+              Restoring Stellar Testnet Session...
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Verifying live Testnet XLM balance via Horizon &amp; loading your saved realm.
+            </div>
+          </div>
+        ) : wallet.connected && wallet.publicKey ? (
           <div className="section-box" style={{ gap: 10 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
               <span
                 style={{
                   fontSize: 11,
@@ -358,10 +400,17 @@ export const WalletConnectModal: React.FC<{
                 }}
               >
                 {wallet.mode === 'freighter'
-                  ? 'CONNECTED: FREIGHTER EXTENSION'
-                  : 'CONNECTED: BUILT-IN TESTNET DEMO KEYPAIR'}
+                  ? 'CONNECTED: FREIGHTER WALLET'
+                  : 'CONNECTED: DEMO TESTNET WALLET'}
               </span>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 700, color: '#7dd3fc' }}>
+              <span
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 13,
+                  fontWeight: 800,
+                  color: needsFunding ? '#f87171' : '#7dd3fc',
+                }}
+              >
                 {wallet.xlmBalance.toFixed(2)} XLM
               </span>
             </div>
@@ -380,7 +429,42 @@ export const WalletConnectModal: React.FC<{
               {wallet.publicKey}
             </div>
 
+            {needsFunding && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'rgba(180, 83, 9, 0.22)',
+                  border: '1px solid rgba(250, 204, 21, 0.55)',
+                  fontSize: 12,
+                  color: '#fef3c7',
+                  lineHeight: 1.45,
+                }}
+              >
+                <strong>Testnet XLM Required to Unlock the Realm:</strong> Your connected address
+                currently holds <strong>0.00 Testnet XLM</strong>. Claim free Stellar Testnet XLM
+                via Friendbot below to activate live Soroban gameplay.
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                className="btn btn-gold"
+                style={needsFunding ? { flex: '1 1 100%', padding: '10px 14px', fontSize: 13 } : undefined}
+                disabled={friendbotBusy}
+                onClick={() => void onFundExisting()}
+              >
+                {friendbotBusy ? (
+                  <>
+                    <Loader2 size={14} className="spin" />{' '}
+                    {friendbotStatus || 'Funding 10,000 Testnet XLM...'}
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={14} /> Claim 10,000 Free Testnet XLM
+                  </>
+                )}
+              </button>
               <button className="btn btn-wood" onClick={handleCopy}>
                 <Copy size={13} /> {copied ? 'Copied!' : 'Copy Address'}
               </button>
@@ -393,32 +477,40 @@ export const WalletConnectModal: React.FC<{
               >
                 Stellar Expert <ExternalLink size={13} />
               </a>
-              <button
-                className="btn btn-gold"
-                disabled={friendbotBusy}
-                onClick={() => void onFundExisting()}
-              >
-                {friendbotBusy ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
-                Fund 10k Testnet XLM
-              </button>
               <button className="btn btn-crimson" onClick={onDisconnect}>
-                <LogOut size={13} /> Disconnect
+                <LogOut size={13} /> {needsFunding ? 'Switch Wallet' : 'Disconnect'}
               </button>
             </div>
+
+            {friendbotError && (
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: '#fecaca',
+                  background: 'rgba(127, 29, 29, 0.45)',
+                  border: '1px solid rgba(248, 113, 113, 0.5)',
+                  borderRadius: 8,
+                  padding: '7px 10px',
+                  lineHeight: 1.4,
+                }}
+              >
+                {friendbotError}
+              </div>
+            )}
           </div>
         ) : (
           <>
             <p style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              You are currently in <strong style={{ color: '#fde047' }}>Local Sandbox Mode</strong>{' '}
-              (playable without a wallet). Choose how you want to connect to{' '}
-              <strong>Stellar Testnet</strong>:
+              Every conquest, castle upgrade, and yield harvest in <strong style={{ color: '#fef08a' }}>Crownward</strong>{' '}
+              settles live on <strong style={{ color: '#7dd3fc' }}>Stellar Testnet (Soroban)</strong>.
+              Connect a funded Testnet wallet to unlock the realm and save progress to your address:
             </p>
 
-            {/* Option 1: Real Freighter Extension */}
+            {/* Option 1: Real Stellar Wallet (Freighter) */}
             <div className="section-box" style={{ gap: 8 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                 <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Wallet size={17} color="#38bdf8" /> Freighter Browser Extension
+                  <Wallet size={17} color="#38bdf8" /> 1. Connect Real Wallet (Freighter)
                 </div>
                 <span
                   style={{
@@ -441,15 +533,16 @@ export const WalletConnectModal: React.FC<{
                 </span>
               </div>
               <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
-                Connect your own Stellar Testnet account via the official Freighter wallet extension.
+                Connect your Freighter Stellar Testnet wallet. We automatically verify your XLM
+                balance via Horizon and offer one-click Friendbot funding if your balance is 0.
               </p>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   className="btn btn-blue"
-                  disabled={!freighterDetected}
+                  disabled={!freighterDetected || friendbotBusy}
                   onClick={() => void onConnectFreighter()}
                 >
-                  Connect Freighter
+                  <Wallet size={14} /> Connect Real Wallet (Freighter)
                 </button>
                 {!freighterDetected && (
                   <a
@@ -465,14 +558,14 @@ export const WalletConnectModal: React.FC<{
               </div>
             </div>
 
-            {/* Option 2: Built-In Testnet Demo Keypair (Explicitly Labeled!) */}
+            {/* Option 2: Automated Demo Testnet Wallet */}
             <div
               className="section-box"
-              style={{ borderColor: 'rgba(250, 204, 21, 0.5)', gap: 8 }}
+              style={{ borderColor: 'rgba(250, 204, 21, 0.55)', gap: 8 }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                 <div style={{ fontWeight: 700, fontSize: 14, color: '#fef08a', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <KeyRound size={17} color="#fbbf24" /> Built-In Testnet Burner Wallet
+                  <KeyRound size={17} color="#fbbf24" /> 2. Create &amp; Fund Demo Testnet Wallet
                 </div>
                 <span
                   style={{
@@ -484,16 +577,17 @@ export const WalletConnectModal: React.FC<{
                     color: '#fde047',
                   }}
                 >
-                  NO EXTENSION NEEDED
+                  INSTANT · NO EXTENSION
                 </span>
               </div>
               <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
-                Creates a real Ed25519 Stellar Testnet keypair stored locally in your browser and
-                requests <strong>10,000 free Testnet XLM</strong> from Stellar Friendbot so you can
-                submit real verifiable transactions immediately.
+                Generates a real Ed25519 Stellar Testnet keypair stored in your browser and
+                automatically funds it with <strong>10,000 free Testnet XLM</strong> via Stellar
+                Friendbot so you can enter the realm immediately.
               </p>
               <button
                 className="btn btn-gold"
+                style={{ width: '100%', padding: '10px 14px' }}
                 disabled={friendbotBusy}
                 onClick={() => void onCreateBurnerAndFund()}
               >
@@ -504,7 +598,7 @@ export const WalletConnectModal: React.FC<{
                   </>
                 ) : (
                   <>
-                    <Sparkles size={14} /> Create Testnet Keypair &amp; Fund 10,000 XLM
+                    <Sparkles size={14} /> Create &amp; Fund Demo Testnet Wallet
                   </>
                 )}
               </button>

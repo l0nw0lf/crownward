@@ -67,8 +67,11 @@ import {
   getOfficerBonusPct,
   getOfficerUpgradeCost,
   getOrCreateJudgeKeypair,
+  initializeWalletSession,
+  loadActiveWalletSession,
   loadWalletUserState,
   resolveBattleOutcome,
+  saveActiveWalletSession,
   saveWalletUserState,
   shortenAddress,
   stellarGameService,
@@ -91,6 +94,19 @@ interface ToastMsg {
 }
 
 export const App: React.FC = () => {
+  // Synchronously read any saved active wallet session + its wallet-linked empire on render 0
+  // so browser refresh NEVER flashes starter guest state or overwrites saved progress!
+  const initialSessionRef = useRef<{
+    session: ReturnType<typeof loadActiveWalletSession>;
+    saved: ReturnType<typeof loadWalletUserState>;
+  } | null>(null);
+  if (initialSessionRef.current === null) {
+    const session = loadActiveWalletSession();
+    const saved = session ? loadWalletUserState(session.publicKey) : null;
+    initialSessionRef.current = { session, saved };
+  }
+  const bootSaved = initialSessionRef.current.saved;
+
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     try {
       return sessionStorage.getItem('crownward_view_mode') === 'micro' ? 'micro' : 'macro';
@@ -105,29 +121,40 @@ export const App: React.FC = () => {
       // ignore storage errors
     }
   }, [viewMode]);
-  const [tiles, setTiles] = useState<HexTile[]>(() => createInitialHexMap());
-  const [buildings, setBuildings] = useState<Record<BuildingId, BuildingState>>(() =>
-    createInitialBuildings()
+  const [tiles, setTiles] = useState<HexTile[]>(() => bootSaved?.tiles ?? createInitialHexMap());
+  const [buildings, setBuildings] = useState<Record<BuildingId, BuildingState>>(
+    () => bootSaved?.buildings ?? createInitialBuildings()
   );
-  const [resources, setResources] = useState<Resources>({
-    food: 1850,
-    wood: 1650,
-    iron: 1150,
-    valorTokens: 240,
-  });
-  const [troops, setTroops] = useState<TroopCounts>({
-    infantry: 50,
-    cavalry: 40,
-    archers: 45,
-  });
-  const [unitTiers, setUnitTiers] = useState<UnitTiers>({
-    infantry: 1,
-    cavalry: 1,
-    archers: 1,
-  });
-  const [officers, setOfficers] = useState<OfficerCard[]>(() => createInitialOfficers());
-  const [bag, setBag] = useState<BagItem[]>(() => createInitialBag());
-  const [battleLog, setBattleLog] = useState<BattleLogEntry[]>([]);
+  const [resources, setResources] = useState<Resources>(
+    () =>
+      bootSaved?.resources ?? {
+        food: 1850,
+        wood: 1650,
+        iron: 1150,
+        valorTokens: 240,
+      }
+  );
+  const [troops, setTroops] = useState<TroopCounts>(
+    () =>
+      bootSaved?.troops ?? {
+        infantry: 50,
+        cavalry: 40,
+        archers: 45,
+      }
+  );
+  const [unitTiers, setUnitTiers] = useState<UnitTiers>(
+    () =>
+      bootSaved?.unitTiers ?? {
+        infantry: 1,
+        cavalry: 1,
+        archers: 1,
+      }
+  );
+  const [officers, setOfficers] = useState<OfficerCard[]>(
+    () => bootSaved?.officers ?? createInitialOfficers()
+  );
+  const [bag, setBag] = useState<BagItem[]>(() => bootSaved?.bag ?? createInitialBag());
+  const [battleLog, setBattleLog] = useState<BattleLogEntry[]>(() => bootSaved?.battleLog ?? []);
   const [unreadCount, setUnreadCount] = useState<number>(0);
 
   const [ledger, setLedger] = useState<number>(6441000);
@@ -147,11 +174,18 @@ export const App: React.FC = () => {
 
   const [activeDrawer, setActiveDrawer] = useState<'officers' | 'bag' | 'log' | null>(null);
   const [showWalletModal, setShowWalletModal] = useState<boolean>(false);
-  const [showBriefing, setShowBriefing] = useState<boolean>(true);
+  const [showBriefing, setShowBriefing] = useState<boolean>(false);
+  const [restoringSession, setRestoringSession] = useState<boolean>(() =>
+    Boolean(loadActiveWalletSession())
+  );
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [friendbotBusy, setFriendbotBusy] = useState<boolean>(false);
   const [friendbotStatus, setFriendbotStatus] = useState<string | null>(null);
   const [friendbotError, setFriendbotError] = useState<string | null>(null);
+
+  const isRealmUnlocked = Boolean(
+    wallet.connected && wallet.publicKey && wallet.funded && wallet.xlmBalance > 0
+  );
 
   const [anchors, setAnchors] = useState<Record<string, ScreenAnchor>>({});
   const [hoverLabel, setHoverLabel] = useState<{
@@ -170,7 +204,62 @@ export const App: React.FC = () => {
   const [garrisonOpen, setGarrisonOpen] = useState<boolean>(false);
   const activeDrawerRef = useRef<'officers' | 'bag' | 'log' | null>(null);
   activeDrawerRef.current = activeDrawer;
-  const hydratedWalletRef = useRef<string | null>(null);
+  const hydratedWalletRef = useRef<string | null>(
+    initialSessionRef.current.session?.publicKey ?? null
+  );
+
+  // Auto-restore last connected Stellar Testnet wallet session on page refresh & hydrate its empire
+  useEffect(() => {
+    const savedSession = loadActiveWalletSession();
+    if (!savedSession) {
+      setRestoringSession(false);
+      return;
+    }
+    let alive = true;
+    const savedState = loadWalletUserState(savedSession.publicKey);
+    if (savedState) {
+      setTiles(savedState.tiles);
+      setBuildings(savedState.buildings);
+      setResources(savedState.resources);
+      setTroops(savedState.troops);
+      setUnitTiers(savedState.unitTiers);
+      setOfficers(savedState.officers);
+      setBag(savedState.bag);
+      setBattleLog(savedState.battleLog);
+      setUnreadCount(0);
+    }
+    hydratedWalletRef.current = savedSession.publicKey;
+
+    void (async () => {
+      try {
+        const init = await initializeWalletSession(savedSession.publicKey, 7_000);
+        if (!alive) return;
+        setWallet({
+          connected: true,
+          mode: savedSession.mode,
+          publicKey: savedSession.publicKey,
+          xlmBalance: init.balance,
+          funded: init.funded,
+        });
+      } catch {
+        if (!alive) return;
+        // Keep session connected in unfunded state so user can retry Horizon check or claim Friendbot
+        setWallet({
+          connected: true,
+          mode: savedSession.mode,
+          publicKey: savedSession.publicKey,
+          xlmBalance: 0,
+          funded: false,
+        });
+      } finally {
+        if (alive) setRestoringSession(false);
+      }
+    })();
+
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Wallet-linked persistence: hydrate saved empire mapped to `crownward_user_${connectedAddress}`
   useEffect(() => {
@@ -453,8 +542,9 @@ export const App: React.FC = () => {
 
       // Fast path: if this browser's keypair is already funded on Stellar Testnet, connect immediately (<1s)!
       try {
-        const existing = await fetchXlmBalance(targetPub, 4_500);
-        if (existing.funded && existing.balance >= 10) {
+        const existing = await initializeWalletSession(targetPub, 4_500);
+        if (!existing.needsFunding) {
+          saveActiveWalletSession({ mode: 'burner', publicKey: targetPub });
           setWallet({
             connected: true,
             mode: 'burner',
@@ -463,7 +553,7 @@ export const App: React.FC = () => {
             funded: true,
           });
           setShowWalletModal(false);
-          pushToast('success', `Built-in Testnet Keypair active (${existing.balance.toFixed(1)} XLM).`);
+          pushToast('success', `Demo Testnet Wallet unlocked (${existing.balance.toFixed(1)} XLM).`);
           return;
         }
       } catch {
@@ -474,16 +564,17 @@ export const App: React.FC = () => {
       pushToast('info', 'Requesting 10,000 free XLM from Stellar Friendbot...');
       const res = await fundWithFriendbot(targetPub);
 
-      // Quick balance verification (4.5s max); if Friendbot succeeded, connect immediately with 10,000 XLM and sync asynchronously
-      setFriendbotStatus('Syncing Testnet balance...');
+      // Re-fetch live Horizon Testnet balance to confirm funds before unlocking the realm
+      setFriendbotStatus('Verifying live Horizon Testnet balance...');
       let balance = 10000;
       try {
-        const bal = await fetchXlmBalance(targetPub, 4_500);
-        if (bal.funded) balance = bal.balance;
+        const init = await initializeWalletSession(targetPub, 5_500);
+        if (init.funded && init.balance > 0) balance = init.balance;
       } catch {
-        // Friendbot already confirmed funding; background poller will refresh exact balance
+        // Friendbot returned HTTP 200; background poller refreshes exact Horizon balance
       }
 
+      saveActiveWalletSession({ mode: 'burner', publicKey: targetPub });
       setWallet({
         connected: true,
         mode: 'burner',
@@ -493,12 +584,12 @@ export const App: React.FC = () => {
       });
 
       if (res.alreadyFunded) {
-        pushToast('success', `Built-in Testnet Keypair active (${balance.toFixed(1)} XLM).`);
+        pushToast('success', `Demo Testnet Wallet unlocked (${balance.toFixed(1)} XLM).`);
       } else {
         appendLog({
           id: `fb-${Date.now()}`,
           action: 'FRIENDBOT',
-          title: 'Testnet Burner Wallet Funded',
+          title: 'Demo Testnet Wallet Funded',
           summary: `Friendbot credited ${shortenAddress(targetPub)} with 10,000 Testnet XLM.`,
           txHash: res.txHash,
           explorerUrl: explorerTxUrl(res.txHash),
@@ -506,7 +597,7 @@ export const App: React.FC = () => {
           timestamp: Date.now(),
           onChainMode: 'testnet',
         });
-        pushToast('success', `10,000 Testnet XLM received! Live Stellar Testnet transactions enabled.`);
+        pushToast('success', `10,000 Testnet XLM received! Realm unlocked.`);
       }
       setShowWalletModal(false);
     } catch (err: unknown) {
@@ -525,16 +616,23 @@ export const App: React.FC = () => {
       return;
     }
     setFriendbotBusy(true);
+    setFriendbotError(null);
+    setFriendbotStatus('Claiming 10,000 XLM from Stellar Friendbot...');
     try {
       pushToast('info', 'Requesting 10,000 free Testnet XLM from Stellar Friendbot...');
       const res = await fundWithFriendbot(wallet.publicKey);
-      const bal = await fetchXlmBalance(wallet.publicKey);
-      setWallet((w) => ({ ...w, xlmBalance: bal.balance, funded: bal.funded }));
+      setFriendbotStatus('Verifying live Horizon Testnet balance...');
+      let balance = 10000;
+      try {
+        const init = await initializeWalletSession(wallet.publicKey, 6_000);
+        if (init.funded && init.balance > 0) balance = init.balance;
+      } catch {
+        // Friendbot succeeded; use confirmed 10,000 XLM and let poller sync exact balance
+      }
+      setWallet((w) => ({ ...w, xlmBalance: balance, funded: true }));
       if (res.alreadyFunded) {
-        pushToast('success', `Wallet is already funded (${bal.balance.toFixed(1)} XLM).`);
+        pushToast('success', `Wallet funded (${balance.toFixed(1)} XLM). Realm unlocked!`);
       } else {
-        const curL = await fetchLatestLedger();
-        setLedger(curL);
         appendLog({
           id: `fb-${Date.now()}`,
           action: 'FRIENDBOT',
@@ -542,20 +640,25 @@ export const App: React.FC = () => {
           summary: `Friendbot credited ${shortenAddress(wallet.publicKey)} with 10,000 Testnet XLM.`,
           txHash: res.txHash,
           explorerUrl: explorerTxUrl(res.txHash),
-          ledger: curL,
+          ledger,
           timestamp: Date.now(),
           onChainMode: 'testnet',
         });
-        pushToast('success', '10,000 Testnet XLM received via Friendbot!');
+        pushToast('success', '10,000 Testnet XLM received via Friendbot! Realm unlocked.');
       }
+      setShowWalletModal(false);
     } catch (err: unknown) {
-      pushToast('error', err instanceof Error ? err.message : 'Friendbot funding failed.');
+      const msg = formatSorobanError(err);
+      setFriendbotError(msg);
+      pushToast('error', msg);
     } finally {
       setFriendbotBusy(false);
+      setFriendbotStatus(null);
     }
-  }, [wallet.publicKey, appendLog, pushToast]);
+  }, [wallet.publicKey, appendLog, ledger, pushToast]);
 
   const handleDisconnectWallet = () => {
+    saveActiveWalletSession(null);
     hydratedWalletRef.current = null;
     setWallet({
       connected: false,
@@ -564,6 +667,12 @@ export const App: React.FC = () => {
       xlmBalance: 0,
       funded: false,
     });
+    setSelectedHexId(null);
+    setSelectedBuildingId(null);
+    setCombatTileId(null);
+    setActiveDrawer(null);
+    setShowBriefing(false);
+    setViewMode('macro');
     setTiles(createInitialHexMap());
     setBuildings(createInitialBuildings());
     setResources({ food: 1850, wood: 1650, iron: 1150, valorTokens: 240 });
@@ -573,30 +682,42 @@ export const App: React.FC = () => {
     setBag(createInitialBag());
     setBattleLog([]);
     setUnreadCount(0);
+    setFriendbotError(null);
     setShowWalletModal(false);
     pushToast('info', 'Wallet disconnected. Your progress remains saved to your Stellar address.');
   };
 
   const handleConnectFreighter = async () => {
+    setFriendbotBusy(true);
+    setFriendbotError(null);
+    setFriendbotStatus('Connecting Freighter & checking Horizon balance...');
     try {
       const pub = await connectFreighter();
-      const bal = await fetchXlmBalance(pub);
+      const init = await initializeWalletSession(pub, 7_000);
+      saveActiveWalletSession({ mode: 'freighter', publicKey: pub });
       setWallet({
         connected: true,
         mode: 'freighter',
         publicKey: pub,
-        xlmBalance: bal.balance,
-        funded: bal.funded,
+        xlmBalance: init.balance,
+        funded: init.funded,
       });
-      setShowWalletModal(false);
-      pushToast(
-        'success',
-        bal.funded
-          ? `Freighter connected (${bal.balance.toFixed(1)} XLM).`
-          : `Freighter connected! Click "Fund Testnet XLM" to top up.`
-      );
+      if (!init.needsFunding) {
+        setShowWalletModal(false);
+        pushToast('success', `Freighter connected (${init.balance.toFixed(1)} XLM). Realm unlocked!`);
+      } else {
+        pushToast(
+          'info',
+          `Freighter connected with 0 XLM. Click "Claim 10,000 Free Testnet XLM" to unlock the realm.`
+        );
+      }
     } catch (err: unknown) {
-      pushToast('error', err instanceof Error ? err.message : 'Freighter connection failed.');
+      const msg = formatSorobanError(err);
+      setFriendbotError(msg);
+      pushToast('error', msg);
+    } finally {
+      setFriendbotBusy(false);
+      setFriendbotStatus(null);
     }
   };
 
@@ -605,6 +726,10 @@ export const App: React.FC = () => {
    * ========================================================================== */
 
   const handleClaimTerritory = async (tile: HexTile) => {
+    if (!isRealmUnlocked) {
+      setShowWalletModal(true);
+      return;
+    }
     setBusyAction('claim');
     try {
       const receipt = await stellarGameService.claim_plot(wallet, tile.id, ledger);
@@ -669,6 +794,10 @@ export const App: React.FC = () => {
   };
 
   const handleGatherNode = async (tile: HexTile) => {
+    if (!isRealmUnlocked) {
+      setShowWalletModal(true);
+      return;
+    }
     if (!tile.resourceNodeType) return;
     const baseGain = Math.min(tile.resourceStock || 0, Math.round(240 * economyBoostMult));
     if (baseGain <= 0) {
@@ -691,6 +820,10 @@ export const App: React.FC = () => {
   };
 
   const handleHarvestXlm = async (tile: HexTile) => {
+    if (!isRealmUnlocked) {
+      setShowWalletModal(true);
+      return;
+    }
     if (tile.pendingXlmYield < 0.05) {
       pushToast('info', 'XLM yield is still accumulating. Wait a few seconds!');
       return;
@@ -766,6 +899,10 @@ export const App: React.FC = () => {
     officer: OfficerCard,
     attackStake: number
   ) => {
+    if (!isRealmUnlocked) {
+      setShowWalletModal(true);
+      return;
+    }
     const safeStake = Math.max(1, Math.min(500, Math.round(Number(attackStake) || 2)));
     setBusyAction('attack');
     try {
@@ -877,6 +1014,10 @@ export const App: React.FC = () => {
   );
 
   const handleStartUpgrade = async (buildingId: BuildingId) => {
+    if (!isRealmUnlocked) {
+      setShowWalletModal(true);
+      return;
+    }
     const b = buildings[buildingId];
     const targetLv = b.level + 1;
     if (targetLv > b.maxLevel) return;
@@ -1151,14 +1292,29 @@ export const App: React.FC = () => {
         selectedBuildingId={selectedBuildingId}
         latestFX={latestFX}
         resetSignal={resetSignal}
-        onSelectHex={setSelectedHexId}
-        onSelectBuilding={setSelectedBuildingId}
-        onHoverLabel={setHoverLabel}
+        onSelectHex={(id) => {
+          if (!isRealmUnlocked) return;
+          setSelectedHexId(id);
+        }}
+        onSelectBuilding={(id) => {
+          if (!isRealmUnlocked) return;
+          setSelectedBuildingId(id);
+        }}
+        onHoverLabel={(info) => {
+          if (!isRealmUnlocked) {
+            setHoverLabel(null);
+            return;
+          }
+          setHoverLabel(info);
+        }}
         onAnchorsUpdate={setAnchors}
       />
 
-      {/* 3D-PROJECTED WORLD OVERLAYS */}
-      <div className="world-overlay-layer">
+      {/* 3D-PROJECTED WORLD OVERLAYS (Hidden while Wallet Gate locks the realm) */}
+      <div
+        className="world-overlay-layer"
+        style={!isRealmUnlocked ? { pointerEvents: 'none', visibility: 'hidden' } : undefined}
+      >
         {viewMode === 'macro' &&
           tiles.map((t) => {
             const a = anchors[`hex_${t.id}`];
@@ -1262,8 +1418,10 @@ export const App: React.FC = () => {
             <div className="brand-meta">
               <button
                 className="view-badge"
-                style={{ cursor: 'pointer' }}
+                style={{ cursor: isRealmUnlocked ? 'pointer' : 'not-allowed' }}
+                disabled={!isRealmUnlocked}
                 onClick={() => {
+                  if (!isRealmUnlocked) return;
                   setSelectedBuildingId(null);
                   setViewMode((m) => (m === 'macro' ? 'micro' : 'macro'));
                 }}
@@ -1512,11 +1670,16 @@ export const App: React.FC = () => {
         </div>
       </div>
 
-      {/* BOTTOM ACTION DOCK */}
-      <nav className="royal-panel bottom-dock" aria-label="Command Action Dock">
+      {/* BOTTOM ACTION DOCK (Strictly locked until funded wallet enters the realm) */}
+      <nav
+        className="royal-panel bottom-dock"
+        aria-label="Command Action Dock"
+        style={!isRealmUnlocked ? { pointerEvents: 'none', opacity: 0.45 } : undefined}
+      >
         <button
           className={`dock-btn ${activeDrawer === 'officers' ? 'active' : ''}`}
-          onClick={() => setActiveDrawer('officers')}
+          disabled={!isRealmUnlocked}
+          onClick={() => isRealmUnlocked && setActiveDrawer('officers')}
         >
           <Users size={18} color="#fde047" />
           <span>Officers</span>
@@ -1524,7 +1687,8 @@ export const App: React.FC = () => {
 
         <button
           className={`dock-btn ${activeDrawer === 'bag' ? 'active' : ''}`}
-          onClick={() => setActiveDrawer('bag')}
+          disabled={!isRealmUnlocked}
+          onClick={() => isRealmUnlocked && setActiveDrawer('bag')}
         >
           <Backpack size={18} color="#fbbf24" />
           <span>Bag</span>
@@ -1534,7 +1698,9 @@ export const App: React.FC = () => {
         {/* Smooth Camera Transition Toggle between Macro Map & Micro Stronghold */}
         <button
           className={`dock-btn primary-toggle ${viewMode === 'micro' ? 'in-micro' : ''}`}
+          disabled={!isRealmUnlocked}
           onClick={() => {
+            if (!isRealmUnlocked) return;
             setSelectedBuildingId(null);
             setViewMode((m) => (m === 'macro' ? 'micro' : 'macro'));
           }}
@@ -1558,7 +1724,9 @@ export const App: React.FC = () => {
 
         <button
           className={`dock-btn ${activeDrawer === 'log' ? 'active' : ''}`}
+          disabled={!isRealmUnlocked}
           onClick={() => {
+            if (!isRealmUnlocked) return;
             setActiveDrawer('log');
             setUnreadCount(0);
           }}
@@ -1568,14 +1736,19 @@ export const App: React.FC = () => {
           {unreadCount > 0 && <span className="dock-badge">{unreadCount}</span>}
         </button>
 
-        <button className="dock-btn" onClick={() => setShowBriefing(true)}>
+        <button
+          className="dock-btn"
+          disabled={!isRealmUnlocked}
+          onClick={() => isRealmUnlocked && setShowBriefing(true)}
+        >
           <BookOpen size={18} color="#d6c8b2" />
           <span>Briefing</span>
         </button>
 
         <button
           className="dock-btn dock-reset-btn"
-          onClick={() => setResetSignal((n) => n + 1)}
+          disabled={!isRealmUnlocked}
+          onClick={() => isRealmUnlocked && setResetSignal((n) => n + 1)}
           title="Recenter Isometric Camera"
         >
           <RotateCcw size={17} color="#d6c8b2" />
@@ -1650,14 +1823,18 @@ export const App: React.FC = () => {
         <BattleLogModal logs={battleLog} onClose={() => setActiveDrawer(null)} />
       )}
 
-      {/* HONEST STELLAR WALLET MODAL */}
-      {showWalletModal && (
+      {/* MANDATORY WALLET GATE LOCK SCREEN (non-dismissible until funded) & WALLET MANAGER */}
+      {(!isRealmUnlocked || showWalletModal) && (
         <WalletConnectModal
           wallet={wallet}
+          mandatory={!isRealmUnlocked}
+          restoringSession={restoringSession}
           friendbotBusy={friendbotBusy}
           friendbotStatus={friendbotStatus}
           friendbotError={friendbotError}
-          onClose={() => setShowWalletModal(false)}
+          onClose={() => {
+            if (isRealmUnlocked) setShowWalletModal(false);
+          }}
           onConnectFreighter={handleConnectFreighter}
           onCreateBurnerAndFund={handleCreateBurnerAndFund}
           onFundExisting={handleFundExistingWallet}
@@ -1665,8 +1842,8 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* COMMAND BRIEFING INTRO OVERLAY */}
-      {showBriefing && (
+      {/* COMMAND BRIEFING OVERLAY (accessible once realm is unlocked) */}
+      {isRealmUnlocked && showBriefing && (
         <CommandBriefingModal
           onEnter={() => setShowBriefing(false)}
           onOpenWallet={() => setShowWalletModal(true)}

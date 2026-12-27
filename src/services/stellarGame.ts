@@ -30,6 +30,7 @@ export const EXPLORER_TX_BASE = 'https://stellar.expert/explorer/testnet/tx/';
 export const EXPLORER_ACCOUNT_BASE = 'https://stellar.expert/explorer/testnet/account/';
 
 const BURNER_STORAGE_KEY = 'crownward_testnet_burner_v1';
+const ACTIVE_WALLET_STORAGE_KEY = 'crownward_active_wallet_v1';
 const CONTRACT_STORAGE_KEY = 'crownward_contract_id_v1';
 
 export const CLAIM_STAKE_XLM = 5;
@@ -1286,11 +1287,82 @@ export function getOrCreateJudgeKeypair(): StellarSdk.Keypair {
   return kp;
 }
 
+export interface ActiveWalletSession {
+  mode: 'freighter' | 'burner';
+  publicKey: string;
+}
+
+export function saveActiveWalletSession(session: ActiveWalletSession | null): void {
+  try {
+    if (!session) {
+      localStorage.removeItem(ACTIVE_WALLET_STORAGE_KEY);
+    } else {
+      localStorage.setItem(ACTIVE_WALLET_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadActiveWalletSession(): ActiveWalletSession | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_WALLET_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveWalletSession>;
+    if (
+      (parsed.mode === 'freighter' || parsed.mode === 'burner') &&
+      typeof parsed.publicKey === 'string' &&
+      parsed.publicKey.startsWith('G') &&
+      parsed.publicKey.length >= 56
+    ) {
+      return { mode: parsed.mode, publicKey: parsed.publicKey };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export interface WalletInitResult {
+  publicKey: string;
+  balance: number;
+  funded: boolean;
+  needsFunding: boolean;
+}
+
+/**
+ * Checks a connected Stellar Testnet address's live XLM balance via Horizon
+ * so the onboarding gate can either unlock immediately or prompt Friendbot funding.
+ */
+export async function initializeWalletSession(
+  publicKey: string,
+  timeoutMs = 7_000
+): Promise<WalletInitResult> {
+  const { balance, funded } = await fetchXlmBalance(publicKey, timeoutMs);
+  return {
+    publicKey,
+    balance,
+    funded: funded && balance > 0,
+    needsFunding: !funded || balance <= 0,
+  };
+}
+
+export function assertFundedWallet(wallet: WalletInfo): asserts wallet is WalletInfo & { publicKey: string } {
+  if (!wallet.connected || !wallet.publicKey) {
+    throw new Error('Connect a Stellar Testnet wallet to enter the realm and execute actions.');
+  }
+  if (!wallet.funded || wallet.xlmBalance <= 0) {
+    throw new Error(
+      'Your Stellar Testnet wallet has 0 XLM. Claim 10,000 free Testnet XLM via Friendbot to unlock gameplay.'
+    );
+  }
+}
+
 export async function fundWithFriendbot(
   publicKey: string
 ): Promise<{ txHash: string; alreadyFunded: boolean }> {
   let lastErr: unknown = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const resp = await fetchWithTimeout(
         `https://friendbot.stellar.org/?addr=${encodeURIComponent(publicKey)}`,
@@ -1317,14 +1389,14 @@ export async function fundWithFriendbot(
       throw new Error(detail || 'Friendbot request failed.');
     } catch (err: unknown) {
       lastErr = err;
-      if (attempt < 1) {
-        await new Promise((r) => setTimeout(r, 1000));
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1200));
       }
     }
   }
   throw lastErr instanceof Error
-    ? new Error(`Stellar Friendbot unreachable (${lastErr.message}). Click Retry or play in Sandbox Mode.`)
-    : new Error('Stellar Friendbot timed out. Click Retry or play in Sandbox Mode.');
+    ? new Error(`Stellar Friendbot unreachable (${lastErr.message}). Please retry.`)
+    : new Error('Stellar Friendbot timed out. Please retry.');
 }
 
 async function signXdr(xdr: string, mode: WalletInfo['mode']): Promise<string> {
@@ -1438,22 +1510,6 @@ export function saveWalletUserState(
   } catch {
     // Ignore storage quota errors cleanly
   }
-}
-
-function makeSimulatedReceipt(seedLabel: string, currentLedger: number): ContractCallReceipt {
-  let h = 2166136261n;
-  const str = `${seedLabel}-${Date.now()}-${Math.random()}`;
-  for (let i = 0; i < str.length; i++) {
-    h ^= BigInt(str.charCodeAt(i));
-    h = (h * 16777619n) & 0xffffffffffffffffn;
-  }
-  const hex = (h.toString(16).padStart(16, '0') + (h ^ 0x9e3779b97f4a7c15n).toString(16).padStart(16, '0')).slice(0, 64);
-  return {
-    txHash: hex,
-    explorerUrl: explorerTxUrl(hex),
-    ledger: currentLedger,
-    onChainMode: 'local',
-  };
 }
 
 /**
@@ -1610,9 +1666,8 @@ async function executeStellarHook(params: {
     allowAnchoredFallbackOnOwnership,
   } = params;
 
-  if (!wallet.connected || !wallet.publicKey || !wallet.funded) {
-    return makeSimulatedReceipt(memo, currentLedger);
-  }
+  // Strict Wallet-Gated Enforcement: zero free/unauthenticated gameplay actions!
+  assertFundedWallet(wallet);
 
   const contractId = getConfiguredContractId();
   if (contractId.startsWith('C') && contractId.length >= 56 && sorobanArgs) {
@@ -1692,12 +1747,11 @@ async function executeStellarHook(params: {
 
 export const stellarGameService = {
   async claim_plot(wallet: WalletInfo, plotId: number, currentLedger: number) {
-    const args = wallet.publicKey
-      ? [
-          new StellarSdk.Address(wallet.publicKey).toScVal(),
-          StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
-        ]
-      : undefined;
+    assertFundedWallet(wallet);
+    const args = [
+      new StellarSdk.Address(wallet.publicKey).toScVal(),
+      StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
+    ];
     return executeStellarHook({
       wallet,
       method: 'claim_plot',
@@ -1723,13 +1777,12 @@ export const stellarGameService = {
     targetLevel: number,
     currentLedger: number
   ) {
-    const args = wallet.publicKey
-      ? [
-          new StellarSdk.Address(wallet.publicKey).toScVal(),
-          StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
-          StellarSdk.nativeToScVal(targetLevel, { type: 'u32' }),
-        ]
-      : undefined;
+    assertFundedWallet(wallet);
+    const args = [
+      new StellarSdk.Address(wallet.publicKey).toScVal(),
+      StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
+      StellarSdk.nativeToScVal(targetLevel, { type: 'u32' }),
+    ];
     return executeStellarHook({
       wallet,
       method: 'upgrade_stronghold',
@@ -1749,6 +1802,7 @@ export const stellarGameService = {
     currentLedger: number,
     attackStake = 2
   ): Promise<ContractCallReceipt> {
+    assertFundedWallet(wallet);
     const safeStake = Math.max(1, Math.min(500, Math.round(Number(attackStake) || 2)));
     const officerIdx =
       officer.id === 'off_infantry'
@@ -1758,16 +1812,14 @@ export const stellarGameService = {
           : officer.id === 'off_archers'
             ? 3
             : 4;
-    const args = wallet.publicKey
-      ? [
-          new StellarSdk.Address(wallet.publicKey).toScVal(),
-          StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
-          StellarSdk.nativeToScVal(troops.infantry, { type: 'u32' }),
-          StellarSdk.nativeToScVal(troops.cavalry, { type: 'u32' }),
-          StellarSdk.nativeToScVal(troops.archers, { type: 'u32' }),
-          StellarSdk.nativeToScVal(officerIdx, { type: 'u32' }),
-        ]
-      : undefined;
+    const args = [
+      new StellarSdk.Address(wallet.publicKey).toScVal(),
+      StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
+      StellarSdk.nativeToScVal(troops.infantry, { type: 'u32' }),
+      StellarSdk.nativeToScVal(troops.cavalry, { type: 'u32' }),
+      StellarSdk.nativeToScVal(troops.archers, { type: 'u32' }),
+      StellarSdk.nativeToScVal(officerIdx, { type: 'u32' }),
+    ];
     const receipt = await executeStellarHook({
       wallet,
       method: 'attack_plot',
@@ -1777,8 +1829,8 @@ export const stellarGameService = {
       sorobanArgs: args,
     });
     // When settling via the 6-arg Soroban contract, also anchor the player's combat stake into escrow
-    // if connected & funded, without breaking the deployed contract ABI.
-    if (receipt.onChainMode === 'soroban' && wallet.connected && wallet.publicKey && wallet.funded) {
+    // without breaking the deployed contract ABI.
+    if (receipt.onChainMode === 'soroban') {
       try {
         await executeAnchoredTestnetTx({
           wallet,
@@ -1799,12 +1851,11 @@ export const stellarGameService = {
     accruedXlm = 0.25,
     strongholdLevel = 1
   ): Promise<ContractCallReceipt> {
-    const args = wallet.publicKey
-      ? [
-          new StellarSdk.Address(wallet.publicKey).toScVal(),
-          StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
-        ]
-      : undefined;
+    assertFundedWallet(wallet);
+    const args = [
+      new StellarSdk.Address(wallet.publicKey).toScVal(),
+      StellarSdk.nativeToScVal(plotId, { type: 'u32' }),
+    ];
     const receipt = await executeStellarHook({
       wallet,
       method: 'harvest_yield',
