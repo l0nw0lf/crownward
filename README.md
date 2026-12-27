@@ -81,8 +81,8 @@ All transactions below executed live against contract `CCMSLLVHB6WVGENK4PWTCI2XK
 | **`harvest_yield(player, 42)`** | `6451346` | Paid out `2,100,000` stroops (`0.21 XLM`) directly from contract SAC balance to player; emitted `("harvest", 42)` | [`d020cca5…4bf`](https://stellar.expert/explorer/testnet/tx/d020cca58f9314456a14df8090f1a0f2bbe4d8cba7c9f92fe7c361af4ead34bf) |
 | **Browser SDK E2E (`claim` → `attack` → `upgrade` → `harvest`)** | `6452392`–`6452395` | 4 consecutive live `@stellar/stellar-sdk` browser transactions on Plots `#63` & `#32` | [`9cffc561…7a2`](https://stellar.expert/explorer/testnet/tx/9cffc561c753b4591e1a92ffb9334aede356ed573a4d78d2b2e46a51b2be87a2) · [`d403383c…c53`](https://stellar.expert/explorer/testnet/tx/d403383ccebf2937d8a394c43fedcfc4d50d5bbcc64492bd3da0f59b0087cc53) · [`c58243bb…9ab`](https://stellar.expert/explorer/testnet/tx/c58243bb473942b40587b447c72b478588507f12d98a54d5fa1b1f3c856d09ab) · [`91b0dedc…493`](https://stellar.expert/explorer/testnet/tx/91b0dedc3c70ab2de8ba1f6c4ce3b9a3ff6bb4a01b22194aaf159a377c14d493) |
 
-> **Visual Showcase — Live On-Chain Battle & Event Log**
-> *(Currently shows `screenshots/desktop-battle-log.png`. **Judge-ready upgrade tip:** Replace `screenshots/desktop-battle-log.png` with a fresh capture taken right after claiming/attacking on Testnet so the green **`SOROBAN · L#...`** badges and clickable **`Stellar Expert ↗`** buttons are front-and-center.)*
+> **Visual Showcase — Live On-Chain Battle & Event Log (Captured Live on Production)**
+> *Showing live green **`SOROBAN · L#6475148`** (`2959f2…4f728 ↗`) & **`TESTNET · L#6475141`** (`738430…13a09 ↗`) Stellar Expert transaction proofs, Fair Escrow breakdown, Timed Boosts, and Harvest payout directly on `https://crownward-ten.vercel.app`.*
 >
 > ![Crownward Battle and On-Chain Transaction Event Log](./screenshots/desktop-battle-log.png)
 
