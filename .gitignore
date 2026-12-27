@@ -5,13 +5,15 @@ node_modules/
 dist/
 
 # Environment files (keep .env.example committed, ignore real .env)
-.env
-.env.local
-.env.*.local
+.env*
+!.env.example
 
 # Rust / Soroban contract build artifacts
 contracts/**/target/
 target/
+
+# Vercel local config
+.vercel
 
 # Logs
 *.log
@@ -26,6 +28,3 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
-
-.vercel
-.env*
